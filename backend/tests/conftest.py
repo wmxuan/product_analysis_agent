@@ -1,4 +1,94 @@
 """pytest 共享夹具。
 
-M1 起逐步补充：db fixture、mock LLM、mock search 等。
+- 每测试重置 Settings 单例缓存，防跨测试污染。
+- mock_settings / real_settings：强制 mock 或强制真实（有 Key）模式。
+- no_sleep：消除重试退避等待（指数退避 1/2/4 秒 → 0 秒）。
+- db：临时 SQLite（WAL）数据库。
+- make_mock_httpx：注入 httpx.MockTransport，便于离线测试 search/fetch/embedding。
 """
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+# 双保险：确保 backend/ 在 sys.path（pyproject 已配 pythonpath）
+BACKEND = Path(__file__).resolve().parent.parent
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+
+@pytest.fixture(autouse=True)
+def _reset_settings_cache():
+    """每测试前重置 Settings 单例缓存，防跨测试污染。"""
+    from app.infra.config import reset_settings_cache
+
+    reset_settings_cache()
+    yield
+    reset_settings_cache()
+
+
+@pytest.fixture
+def mock_settings(monkeypatch):
+    """返回强制 mock 模式的 Settings（不触网）。"""
+    monkeypatch.setenv("MOCK_MODE", "true")
+    from app.infra.config import get_settings, reset_settings_cache
+
+    reset_settings_cache()
+    return get_settings()
+
+
+@pytest.fixture
+def real_settings(monkeypatch):
+    """返回真实模式（有 Key、非 mock）的 Settings，用于测真实适配器路径。
+
+    仍注入 fake client 离线跑，不触真实 API。
+    """
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "sk-emb-key")
+    monkeypatch.setenv("MOCK_MODE", "false")
+    from app.infra.config import get_settings, reset_settings_cache
+
+    reset_settings_cache()
+    s = get_settings()
+    assert s.is_mock() is False
+    return s
+
+
+@pytest.fixture
+def no_sleep():
+    """消除重试退避等待的 sleep。"""
+
+    async def _zero(*_args, **_kwargs):
+        return None
+
+    return _zero
+
+
+@pytest.fixture
+async def db(tmp_path):
+    """临时 SQLite 数据库（WAL）。"""
+    from app.infra.db import Database
+
+    d = Database(str(tmp_path / "test.db"))
+    await d.init()
+    yield d
+    await d.close()
+
+
+@pytest.fixture
+def mock_httpx_factory():
+    """返回工厂：传入 handler 构造注入 MockTransport 的 httpx.AsyncClient。
+
+    handler 签名：(request: httpx.Request) -> httpx.Response | raise httpx 异常。
+    调用方负责 await client.aclose()。
+    """
+
+    def _make(handler, *, timeout: float = 10.0) -> httpx.AsyncClient:
+        transport = httpx.MockTransport(handler)
+        return httpx.AsyncClient(transport=transport, follow_redirects=True, timeout=timeout)
+
+    return _make
