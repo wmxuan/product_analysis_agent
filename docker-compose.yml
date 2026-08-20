@@ -1,0 +1,17 @@
+# docker-compose.yml（占位，M6 完善）
+# M6 目标：一键启动后端 + 前端 + 持久化数据卷
+#
+# services:
+#   backend:
+#     build: ./backend
+#     ports:
+#       - "8000:8000"
+#     env_file: .env
+#     volumes:
+#       - ./data:/app/data
+#   frontend:
+#     build: ./frontend
+#     ports:
+#       - "5173:5173"
+#     depends_on:
+#       - backend

@@ -1,0 +1,40 @@
+# ===== 环境与密钥（绝不入库）=====
+.env
+.env.local
+*.env
+!.env.example
+
+# ===== 运行时数据（SQLite/日志）=====
+data/*
+!data/.gitkeep
+
+# ===== Python =====
+.venv/
+backend/.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg
+
+# ===== 前端 =====
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# ===== 日志 =====
+*.log
+
+# ===== 系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== IDE =====
+.vscode/
+.idea/

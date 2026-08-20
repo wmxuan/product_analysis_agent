@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-research"
+version = "0.1.0"
+description = "竞品研究 Agent：输入竞品名，Agent 自主研究，输出带引用的 6 步拆解报告，研究成果沉淀为个人知识库。"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "王敏旋" }]
+dependencies = [
+    "fastapi>=0.115",          # M4：后端服务
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "aiosqlite>=0.20",         # 异步 SQLite
+    "httpx>=0.27",             # 抓取 / LLM 调用
+    "beautifulsoup4>=4.12",
+    "duckduckgo-search>=6.0",  # 搜索（免费）
+    "loguru>=0.7",
+    "openai>=1.40",            # LLM/embedding 兼容客户端（OpenAI 协议）
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = []
+
+[tool.ruff.format]
+quote-style = "double"
