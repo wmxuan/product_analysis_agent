@@ -116,10 +116,7 @@ class LLMClient:
                 parse_count += 1
                 if parse_count <= 2:
                     messages.append({"role": "assistant", "content": content})
-                    hint = (
-                        f"输出不符合 schema：{e.errors()[:3]}，"
-                        "请按 schema 重新输出合法 JSON。"
-                    )
+                    hint = f"输出不符合 schema：{e.errors()[:3]}，请按 schema 重新输出合法 JSON。"
                     messages.append({"role": "user", "content": hint})
                     last_err = LLMError("schema validation failed", "parse")
                     continue
@@ -155,11 +152,7 @@ class LLMClient:
                 if attempt < max_retries - 1:
                     await self._sleep(2**attempt)
         # 单向降级：仅 PRO→FLASH
-        if (
-            allow_downgrade
-            and last_err is not None
-            and use_model == self.settings.MODEL_PRO
-        ):
+        if allow_downgrade and last_err is not None and use_model == self.settings.MODEL_PRO:
             alt = self.settings.MODEL_FLASH
             logger.warning(f"LLM(text) {use_model} 失败，单向降级到 {alt}")
             return await self._do_text(prompt, system, alt, False)

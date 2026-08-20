@@ -380,6 +380,14 @@ class Database:
             )
             await self._conn.commit()
 
+    async def update_report_status(self, task_id: str, status: str) -> None:
+        """更新报告状态（confirmed/draft）不递增 version（确认非新研究版本）。"""
+        async with self._lock:
+            await self._conn.execute(
+                "UPDATE reports SET status=? WHERE task_id=?", (status, task_id)
+            )
+            await self._conn.commit()
+
     # ===== feedbacks =====
     async def insert_feedback(self, task_id: str, message: str, round: int | None = None) -> None:
         async with self._lock:

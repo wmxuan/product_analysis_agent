@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import typing
 
 from pydantic import BaseModel
@@ -125,8 +126,43 @@ def _mock_instance(schema: type[BaseModel]) -> BaseModel:
         return schema.model_construct(**data)
 
 
+def _extract_field(prompt: str, key: str) -> str | None:
+    """从 prompt 抽取「key：value」首处 value。"""
+    m = re.search(rf"{key}[：:]\s*(.+)", prompt)
+    return m.group(1).strip() if m else None
+
+
+def _extract_urls(text: str) -> list[str]:
+    """从文本抽取所有 http(s) URL（去尾标点/括号）。"""
+    return [u.rstrip("]。，；、）)\"'》") for u in re.findall(r"https?://\S+", text)]
+
+
+def _mock_writing_instance(schema: type[BaseModel], prompt: str) -> BaseModel:
+    """写作类 schema（含 content + citations）返回更像样的模板文本。
+
+    从 prompt 抽研究对象/节标题/素材 URL，构造带引用的演示段落，
+    使 mock 演示报告不再只是字面量 "mock"。不重复节标题（渲染层已打印）。
+    """
+    entity = _extract_field(prompt, "研究对象")
+    if not entity or entity == "mock":
+        entity = "该产品"
+    title = _extract_field(prompt, "本节标题")
+    urls = _extract_urls(prompt)
+    body = (
+        f"{entity}在{title or '本节'}方面的演示性结论（mock 模式：实际由 LLM 基于检索素材生成）。"
+    )
+    base = _mock_instance(schema)
+    try:
+        return base.model_copy(update={"content": body, "citations": urls[:1]})
+    except Exception:  # noqa: BLE001 - schema 无 content/citations 字段时退回
+        return base
+
+
 class MockLLMClient:
-    """Mock LLM：返回按 schema 构造的合法模型；usage 累加。"""
+    """Mock LLM：返回按 schema 构造的合法模型；usage 累加。
+
+    写作类 schema（含 content+citations）返回带引用的模板文本，演示更直观。
+    """
 
     def __init__(self, settings=None) -> None:
         self._settings = settings
@@ -148,6 +184,9 @@ class MockLLMClient:
         temperature: float = 0.3,
     ) -> BaseModel:
         self._account(input_tokens=200, output_tokens=100)
+        fields = schema.model_fields
+        if "content" in fields and "citations" in fields:
+            return _mock_writing_instance(schema, prompt)
         return _mock_instance(schema)
 
     async def complete_text(self, prompt: str, system: str = "", model: str | None = None) -> str:

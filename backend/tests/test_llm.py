@@ -106,6 +106,34 @@ async def test_mock_complete_text(mock_settings):
     assert txt.startswith("[mock 生成]")
 
 
+async def test_mock_writing_returns_template_with_citation(mock_settings):
+    """写作类 schema（content+citations）返回模板文本 + 抽取的素材 URL。"""
+    from app.agent.writer import SectionOutput
+
+    llm = MockLLMClient(mock_settings)
+    prompt = (
+        "研究对象：Coze\n本节标题：背景与问题\n"
+        "检索素材：\n[https://www.coze.cn] Coze 是 AI 平台。\n请撰写「背景与问题」节。"
+    )
+    r = await llm.complete_json(prompt, SectionOutput)
+    assert isinstance(r, SectionOutput)
+    assert "背景与问题" in r.content
+    assert "Coze" in r.content
+    assert r.citations == ["https://www.coze.cn"]
+
+
+async def test_mock_writing_no_url_empty_citations(mock_settings):
+    """素材无 URL 时 citations 为空，content 仍为模板文本。"""
+    from app.agent.writer import SectionOutput
+
+    llm = MockLLMClient(mock_settings)
+    r = await llm.complete_json(
+        "研究对象：X\n本节标题：解决方案\n素材：无链接文本。", SectionOutput
+    )
+    assert r.citations == []
+    assert "解决方案" in r.content
+
+
 async def test_mock_usage_accumulation(mock_settings):
     llm = get_llm(mock_settings)
     await llm.complete_json("a", IntentSchema)  # input 200 / output 100
