@@ -92,3 +92,83 @@ def mock_httpx_factory():
         return httpx.AsyncClient(transport=transport, follow_redirects=True, timeout=timeout)
 
     return _make
+
+
+# ===== M2 Agent 测试夹具 =====
+class FakeLLM:
+    """可控 LLM（测试用）。
+
+    - enqueue(schema_cls, *instances)：complete_json 按 schema 返回预设实例（队列，依次弹出）
+    - set_raise(err)：complete_json 抛指定异常
+    - 无预设且未 raise：用 mock._mock_instance 反射构造（兜底，链路可跑）
+    - calls：记录每次调用的 prompt/schema/system/model
+    """
+
+    def __init__(self) -> None:
+        self._json: dict[str, list] = {}
+        self._raise: object | None = None
+        self.calls: list[dict] = []
+
+    def enqueue(self, schema_cls: type, *instances: object) -> None:
+        self._json.setdefault(schema_cls.__name__, []).extend(instances)
+
+    def set_raise(self, err: object) -> None:
+        self._raise = err
+
+    async def complete_json(self, prompt, schema, system="", model=None, temperature=0.3):
+        self.calls.append(
+            {"prompt": prompt, "schema": schema.__name__, "system": system, "model": model}
+        )
+        if self._raise is not None:
+            raise self._raise
+        q = self._json.get(schema.__name__)
+        if q:
+            return q.pop(0)
+        from app.infra.mock import _mock_instance
+
+        return _mock_instance(schema)
+
+    async def complete_text(self, prompt, system="", model=None):
+        return "mock text"
+
+    def get_usage_summary(self) -> dict:
+        return {}
+
+
+@pytest.fixture
+def fake_llm() -> FakeLLM:
+    """可控 LLM：enqueue 设返回值，set_raise 设异常。"""
+    return FakeLLM()
+
+
+@pytest.fixture
+def mock_emb(mock_settings):
+    """MockEmbeddingClient（确定性向量，维度取自配置）。"""
+    from app.infra.mock import MockEmbeddingClient
+
+    return MockEmbeddingClient(mock_settings)
+
+
+@pytest.fixture
+def mock_search():
+    """MockSearchAdapter（固定 5 条结果）。"""
+    from app.infra.mock import MockSearchAdapter
+
+    return MockSearchAdapter()
+
+
+@pytest.fixture(autouse=True)
+def _reset_tools_deps():
+    """每测试重置 tools 依赖缓存，防跨测试污染。"""
+
+    def _reset():
+        try:
+            from app.agent.tools import reset_dependencies
+
+            reset_dependencies()
+        except Exception:
+            pass
+
+    _reset()
+    yield
+    _reset()

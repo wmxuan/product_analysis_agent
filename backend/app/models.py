@@ -106,3 +106,57 @@ class SearchResult(BaseModel):
     title: str
     url: str
     snippet: str
+
+
+# ===== M2 Agent 共享模型（跨模块共享，统一放此）=====
+class ToolSpec(BaseModel):
+    """工具规格（executor 按 name 调用 + 供 LLM 决策参考）。"""
+
+    name: str
+    description: str
+    parameters: dict = Field(default_factory=dict)  # 参数名 → 类型/描述
+    returns: str = ""
+
+
+class ToolResult(BaseModel):
+    """工具执行结果。ok=False 时 error 描述原因。"""
+
+    ok: bool
+    data: dict = Field(default_factory=dict)
+    error: str | None = None
+
+
+class ChunkScore(BaseModel):
+    """当前任务动态库检索命中块。"""
+
+    content: str
+    source_url: str
+    score: float
+    task_id: str = ""
+    source_id: int | None = None
+
+
+class KnowledgeHit(BaseModel):
+    """长期记忆检索命中（confirmed 块 / 报告块）。
+
+    is_report=True 表示命中历史报告切块（source_url=report://task_id）。
+    version 在报告块时为 None（chunks 表未存版本，M3 可扩展）。
+    """
+
+    task_id: str
+    content: str
+    source_url: str
+    score: float
+    is_report: bool = False
+    version: int | None = None
+
+
+class QCResult(BaseModel):
+    """引用质检结果（M6 评测复用）。"""
+
+    ok: bool
+    total_assertions: int = 0
+    no_source_assertions: int = 0
+    hallucination_rate: float = 0.0  # no_source / total
+    issues: list = Field(default_factory=list)  # [{section, assertion}]
+    citation_issues: list = Field(default_factory=list)  # 无效 URL 列表

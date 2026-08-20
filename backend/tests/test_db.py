@@ -269,3 +269,18 @@ async def test_concurrent_access_safe(db):
     await asyncio.gather(*[write(i) for i in range(5)])
     notes = await db.get_notes(t.id)
     assert len(notes) == 5
+
+
+async def test_count_chunks(db):
+    """count_chunks 返回任务块数（空任务/已入库任务）。"""
+    t = await db.create_task(topic="X", entity=None, category=None)
+    assert await db.count_chunks(t.id) == 0  # 空
+    src = await db.insert_source(t.id, "https://a.com", "A")
+    await db.insert_chunks(
+        [
+            Chunk(task_id=t.id, source_id=src.id, content="A", embedding=[1.0], source_url=src.url),
+            Chunk(task_id=t.id, source_id=src.id, content="B", embedding=[2.0], source_url=src.url),
+            Chunk(task_id=t.id, source_id=src.id, content="C", embedding=[3.0], source_url=src.url),
+        ]
+    )
+    assert await db.count_chunks(t.id) == 3

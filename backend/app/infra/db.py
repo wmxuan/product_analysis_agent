@@ -272,6 +272,15 @@ class Database:
         chunks.sort(key=lambda c: _cosine(query_vec, c.embedding), reverse=True)
         return chunks[:top_k]
 
+    async def count_chunks(self, task_id: str) -> int:
+        """该任务的块数（供 tools.db_upsert 统计 total，避免大 limit 查询）。"""
+        async with self._lock:
+            cur = await self._conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE task_id=?", (task_id,)
+            )
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
     async def mark_confirmed(self, task_id: str) -> int:
         """置该任务全部 chunks is_confirmed=1，返回更新数。"""
         async with self._lock:
