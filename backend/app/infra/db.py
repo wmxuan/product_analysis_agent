@@ -422,6 +422,34 @@ class Database:
             )
             await self._conn.commit()
 
+    async def list_confirmed_reports(self, limit: int = 50) -> list[dict]:
+        """confirmed 报告列表（知识库页用），join tasks 取 topic/entity。
+
+        按 researched_at 倒序（None 排后）。返回 dict 列表（含 report_id/task_id/
+        topic/researched_at/version/freshness_status/coverage）。
+        """
+        async with self._lock:
+            cur = await self._conn.execute(
+                """SELECT r.id AS report_id, r.task_id, r.researched_at,
+                          r.version, r.freshness_status, r.coverage,
+                          t.topic, t.entity
+                   FROM reports r JOIN tasks t ON r.task_id = t.id
+                   WHERE r.status='confirmed'
+                   ORDER BY COALESCE(r.researched_at, '') DESC, r.id DESC
+                   LIMIT ?""",
+                (limit,),
+            )
+            rows = await cur.fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["coverage"] = json.loads(d.get("coverage") or "{}")
+            except (TypeError, ValueError):
+                d["coverage"] = {}
+            out.append(d)
+        return out
+
     # ===== feedbacks =====
     async def insert_feedback(self, task_id: str, message: str, round: int | None = None) -> None:
         async with self._lock:

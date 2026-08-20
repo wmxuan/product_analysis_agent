@@ -10,13 +10,47 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from app.agent import rag
+from app.agent.freshness import evaluate as evaluate_freshness
+from app.infra.config import get_settings
 from app.infra.db import Database
+from app.infra.embedding import get_embedding
 
 router = APIRouter(prefix="/api/v1", tags=["tasks"])
 
 
 def _get_db(request: Request) -> Database:
     return request.app.state.db
+
+
+async def _assemble_knowledge_hits(task, db: Database) -> list[dict]:
+    """组装历史知识命中（KnowledgePanel 数据源）。
+
+    复算 rag.search_knowledge + freshness.evaluate（llm=None，策略为纯启发式，
+    与执行期一致——LLM 仅细化 verify_keywords 不影响策略选择）。不动 executor 逻辑。
+    """
+    entity = task.entity or task.topic
+    if not entity:
+        return []
+    embedding = get_embedding(get_settings())
+    hits = await rag.search_knowledge(entity, 5, embedding, db, exclude_task=task.id)
+    if not hits:
+        return []
+    fd = await evaluate_freshness(hits, db, None)
+    out: list[dict] = []
+    for h in fd.hits:
+        src_task = await db.get_task(h.task_id)
+        src_report = await db.get_report(h.task_id)
+        out.append(
+            {
+                "task_id": h.task_id,
+                "title": (src_task.entity or src_task.topic) if src_task else None,
+                "version": src_report.version if src_report else None,
+                "strategy": fd.strategy,
+                "freshness_status": src_report.freshness_status if src_report else "unknown",
+            }
+        )
+    return out
 
 
 @router.get("/tasks")
@@ -47,6 +81,7 @@ async def get_task(task_id: str, request: Request) -> dict:
     if t is None:
         raise HTTPException(status_code=404, detail="task not found")
     budget = t.search_budget or 0
+    knowledge_hits = await _assemble_knowledge_hits(t, db)
     return {
         "id": t.id,
         "topic": t.topic,
@@ -59,6 +94,7 @@ async def get_task(task_id: str, request: Request) -> dict:
         "searches_done": t.searches_done,
         "searches_remaining": max(0, budget - t.searches_done),
         "max_steps": t.max_steps,
+        "knowledge_hits": knowledge_hits,
         "created_at": t.created_at,
         "updated_at": t.updated_at,
     }

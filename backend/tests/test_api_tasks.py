@@ -69,6 +69,42 @@ async def test_get_task_detail(app, client, db):
     assert body["searches_done"] == 3
     assert body["searches_remaining"] == 7
     assert body["depth"] == "standard"
+    assert body["knowledge_hits"] == []  # 无历史知识
+
+
+async def test_get_task_knowledge_hits_reuse(app, client):
+    """已有 confirmed 报告后，同主题新任务的详情应含 knowledge_hits（reuse 策略）。
+
+    覆盖 M5 新增字段：复算 rag.search_knowledge + freshness.evaluate。
+    """
+    # 任务 A：跑到 REVIEW → confirm → DONE（报告切块入库，entity="mock"）
+    ra = await client.post(
+        "/api/v1/research", json={"topic": "研究 Coze", "depth": "standard"}
+    )
+    tida = ra.json()["task_id"]
+    a_review = await poll_status(client, tida, {"REVIEW", "FAILED", "PARTIAL"})
+    assert a_review and a_review["status"] == "REVIEW"
+    await client.post(f"/api/v1/tasks/{tida}/confirm")
+    await poll_status(client, tida, {"DONE", "FAILED"}, timeout=20)
+
+    # 任务 B：同主题，跑到 REVIEW（KNOWLEDGE 阶段命中 A 的报告块）
+    rb = await client.post(
+        "/api/v1/research", json={"topic": "研究 Coze", "depth": "standard"}
+    )
+    tidb = rb.json()["task_id"]
+    b_review = await poll_status(client, tidb, {"REVIEW", "FAILED", "PARTIAL"}, timeout=30)
+    assert b_review and b_review["status"] == "REVIEW"
+
+    r = await client.get(f"/api/v1/tasks/{tidb}")
+    assert r.status_code == 200
+    hits = r.json()["knowledge_hits"]
+    assert len(hits) >= 1, "应命中任务 A 的历史报告"
+    hit = hits[0]
+    assert hit["task_id"] == tida
+    assert hit["title"]  # entity 非空
+    assert hit["version"] >= 1
+    assert hit["strategy"] in {"reuse", "verify", "refresh"}
+    assert hit["freshness_status"] in {"fresh", "stale", "unknown"}
 
 
 # ===== GET /tasks/{id}/report =====

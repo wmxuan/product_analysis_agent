@@ -20,6 +20,27 @@ def _get_db(request: Request) -> Database:
     return request.app.state.db
 
 
+@router.get("/knowledge/reports")
+async def list_reports(request: Request, limit: int = Query(50, ge=1, le=200)) -> dict:
+    """confirmed 报告列表（知识库页）：按 researched_at 倒序。"""
+    db = _get_db(request)
+    rows = await db.list_confirmed_reports(limit=limit)
+    return {
+        "reports": [
+            {
+                "report_id": r["report_id"],
+                "task_id": r["task_id"],
+                "topic": r["entity"] or r["topic"],
+                "researched_at": r["researched_at"],
+                "version": r["version"],
+                "freshness_status": r["freshness_status"],
+                "coverage": r["coverage"],
+            }
+            for r in rows
+        ]
+    }
+
+
 @router.get("/knowledge/search")
 async def search_knowledge(
     request: Request,

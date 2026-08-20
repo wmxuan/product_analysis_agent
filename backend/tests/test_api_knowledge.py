@@ -89,6 +89,37 @@ async def test_mark_stale_idempotent(app, client):
     assert r2.json()["freshness_status"] == "stale"
 
 
+# ===== GET /knowledge/reports（M5 新增：confirmed 报告列表）=====
+async def test_reports_empty_without_confirmed(app, client):
+    """无 confirmed 报告 → 空列表。"""
+    r = await client.get("/api/v1/knowledge/reports")
+    assert r.status_code == 200
+    assert r.json()["reports"] == []
+
+
+async def test_reports_lists_confirmed_only(app, client):
+    """仅 confirmed 报告入列表，含 topic/version/freshness_status/coverage。"""
+    report_id = await _create_done_task(client)
+
+    # 另起一个未确认的任务（draft 不应出现）
+    r2 = await client.post(
+        "/api/v1/research", json={"topic": "研究 Notion", "depth": "standard"}
+    )
+    tid2 = r2.json()["task_id"]
+    await poll_status(client, tid2, {"REVIEW", "FAILED", "PARTIAL"})
+
+    r = await client.get("/api/v1/knowledge/reports")
+    assert r.status_code == 200
+    reports = r.json()["reports"]
+    assert len(reports) == 1, "draft 报告不应进入列表"
+    rep = reports[0]
+    assert rep["report_id"] == report_id
+    assert rep["topic"]  # entity 或 topic 非空
+    assert rep["version"] >= 1
+    assert rep["freshness_status"] in {"fresh", "stale", "unknown"}
+    assert isinstance(rep["coverage"], dict)
+
+
 # ===== 辅助 =====
 async def _create_done_task(client) -> int:
     """POST /research → poll REVIEW → POST /confirm → DONE。返回 report.id。"""
