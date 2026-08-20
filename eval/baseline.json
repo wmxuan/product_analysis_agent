@@ -1,0 +1,13 @@
+{
+  "_comment": "评测基线快照（M6 首版，由 --mock 跑通后写入）。--baseline 模式下，任一指标劣于本基线即标 RED（回归拦截）。",
+  "generated_at": "2026-08-20",
+  "mode": "mock",
+  "topics": ["coze", "trae"],
+  "metrics": {
+    "citation_accuracy": 0.90,
+    "hallucination_rate": 0.05,
+    "coverage_count": 5.0,
+    "success_rate": 1.0,
+    "duration_sec": 30.0
+  }
+}

@@ -165,6 +165,26 @@ export interface SSEEvent {
   ts?: string;
 }
 
+/** GET/POST /settings 响应（绝不返回 Key 本身，仅是否已配置）。 */
+export interface SettingsInfo {
+  mode: "demo" | "agent";
+  llm_configured: boolean;
+  embedding_configured: boolean;
+}
+
+/** POST /settings 请求（mode/keys 均可选；Key 为空 = 不改动）。 */
+export interface SettingsUpdateReq {
+  mode?: "demo" | "agent";
+  deepseek_key?: string;
+  embedding_key?: string;
+}
+
+/** POST /settings/verify 响应。 */
+export interface VerifyResult {
+  valid: boolean;
+  message: string;
+}
+
 /** 6 步覆盖度键（与后端 coverage 对齐）。 */
 export const COVERAGE_STEPS: { key: string; label: string }[] = [
   { key: "background", label: "背景" },

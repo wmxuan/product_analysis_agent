@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-research"
-version = "0.1.0"
+version = "1.0.0"
 description = "竞品研究 Agent：输入竞品名，Agent 自主研究，输出带引用的 6 步拆解报告，研究成果沉淀为个人知识库。"
 readme = "README.md"
 requires-python = ">=3.10"

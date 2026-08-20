@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS feedbacks (
   task_id TEXT NOT NULL, message TEXT NOT NULL,
   round INTEGER, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
+);
 """
 
 # update_task 允许更新的字段白名单（防 SQL 注入）
@@ -466,3 +469,26 @@ class Database:
             )
             rows = await cur.fetchall()
         return [Feedback(**dict(r)) for r in rows]
+
+    # ===== settings（M6 设置 API 持久化，data 卷）=====
+    async def get_setting(self, key: str) -> str | None:
+        async with self._lock:
+            cur = await self._conn.execute(
+                "SELECT value FROM settings WHERE key=?", (key,)
+            )
+            row = await cur.fetchone()
+        return row["value"] if row else None
+
+    async def upsert_setting(self, key: str, value: str) -> None:
+        async with self._lock:
+            await self._conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?,?,?)",
+                (key, value, now_iso()),
+            )
+            await self._conn.commit()
+
+    async def get_all_settings(self) -> dict[str, str]:
+        async with self._lock:
+            cur = await self._conn.execute("SELECT key, value FROM settings")
+            rows = await cur.fetchall()
+        return {r["key"]: r["value"] for r in rows}

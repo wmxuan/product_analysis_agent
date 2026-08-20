@@ -8,6 +8,9 @@
 data/*
 !data/.gitkeep
 
+# ===== 评测报告（运行时产物，仅保留 dataset 与 baseline）=====
+eval/report_*.json
+
 # ===== Python =====
 .venv/
 backend/.venv/

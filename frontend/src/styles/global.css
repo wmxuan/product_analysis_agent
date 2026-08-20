@@ -131,9 +131,131 @@ button {
   color: #fff;
 }
 .topbar .ver {
-  margin-left: auto;
   color: #64748b;
   font-size: 12px;
+}
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ===== 模式徽标（顶栏 + 设置页） ===== */
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mode-badge.demo {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.mode-badge.agent {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+/* 设置页内徽标用浅色（深底白卡片） */
+.settings-status .mode-badge.demo {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.settings-status .mode-badge.agent {
+  background: #d1fae5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+/* ===== 首跑提示条 ===== */
+.first-run-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px;
+  background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+  border-bottom: 1px solid #e0e7ff;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.first-run-banner .banner-link {
+  font-weight: 600;
+  margin: 0 2px;
+}
+.first-run-banner .banner-close {
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 18px;
+  padding: 0 6px;
+  line-height: 1;
+}
+.first-run-banner .banner-close:hover {
+  color: var(--ink);
+}
+
+/* ===== 设置面板 ===== */
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field label {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+}
+.field-hint {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-actions {
+  display: flex;
+  gap: 10px;
+}
+.settings-warn {
+  font-size: 12.5px;
+  color: var(--warn);
+  background: #fef3c7;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+}
+.settings-verify {
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+}
+.settings-verify.ok {
+  background: #d1fae5;
+  color: #047857;
+}
+.settings-verify.err {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.settings-status {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13.5px;
+}
+.settings-status .row-flex {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+.ok-text {
+  color: var(--ok);
+  font-weight: 600;
 }
 
 /* ===== 布局容器 ===== */

@@ -9,6 +9,9 @@ import type {
   Task,
   TaskListItem,
   Depth,
+  SettingsInfo,
+  SettingsUpdateReq,
+  VerifyResult,
 } from "../types";
 
 const BASE = "/api/v1";
@@ -116,4 +119,18 @@ export const api = {
       `/knowledge/${reportId}/mark-stale`,
       { method: "POST" },
     ),
+
+  /** GET /settings（当前模式 + Key 配置状态，不含 Key 本身） */
+  getSettings: () => request<SettingsInfo>("/settings"),
+
+  /** POST /settings（模式切换 + Key 配置；Key 为空 = 不改动） */
+  updateSettings: (body: SettingsUpdateReq) =>
+    request<SettingsInfo>("/settings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** POST /settings/verify（用当前 Key 调一次最小 LLM 请求） */
+  verifyKey: () =>
+    request<VerifyResult>("/settings/verify", { method: "POST" }),
 };

@@ -74,14 +74,95 @@ class Settings(BaseSettings):
 # ===== 单例（全局只初始化一次）=====
 _cache: dict[str, Settings] = {}
 
+# settings 表 → Settings 字段的映射键
+_SETTING_MODE = "mode"
+_SETTING_DEEPSEEK_KEY = "deepseek_api_key"
+_SETTING_EMBEDDING_KEY = "embedding_api_key"
+
+
+def _read_settings_overrides(db_path: str) -> dict[str, str]:
+    """同步读 settings 表覆盖（best-effort，失败返回空）。
+
+    用 stdlib sqlite3（WAL 允许并发读）。首次运行表未建 / db 不存在 → {}。
+    settings 表是 Key 持久化的权威来源（data 卷，容器重建不丢）。
+    """
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(db_path)
+        try:
+            cur = conn.execute(
+                "SELECT key, value FROM settings WHERE key IN (?,?,?)",
+                (_SETTING_MODE, _SETTING_DEEPSEEK_KEY, _SETTING_EMBEDDING_KEY),
+            )
+            return {k: v for k, v in cur.fetchall() if v is not None}
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+
+def _apply_overrides(s: Settings, overrides: dict[str, str]) -> Settings:
+    """把 settings 表覆盖应用到 Settings 实例（优先级：settings 表 > .env > 默认）。"""
+    mode = overrides.get(_SETTING_MODE)
+    if mode == "demo":
+        s.MOCK_MODE = True
+    elif mode == "agent":
+        s.MOCK_MODE = False
+    # Key：settings 表非空值覆盖 .env（空值不动，保留 .env/默认）
+    dk = overrides.get(_SETTING_DEEPSEEK_KEY)
+    if dk:
+        s.DEEPSEEK_API_KEY = dk
+    ek = overrides.get(_SETTING_EMBEDDING_KEY)
+    if ek:
+        s.EMBEDDING_API_KEY = ek
+    return s
+
 
 def get_settings() -> Settings:
-    """返回单例 Settings。测试用 reset_settings_cache() 重置。"""
+    """返回单例 Settings（先读 .env，再叠加 settings 表覆盖）。
+
+    settings 表覆盖 mode/keys（Docker data 卷持久化）；测试用 reset_settings_cache()。
+    """
     if "settings" not in _cache:
-        _cache["settings"] = Settings()
+        s = Settings()
+        overrides = _read_settings_overrides(s.DB_PATH)
+        if overrides:
+            s = _apply_overrides(s, overrides)
+        _cache["settings"] = s
     return _cache["settings"]
 
 
 def reset_settings_cache() -> None:
-    """重置单例缓存（测试用）。"""
+    """重置单例缓存（设置变更后调用，下次 get_settings 重新读 .env + settings 表）。"""
     _cache.clear()
+
+
+def reload_settings() -> Settings:
+    """强制重读（设置 API 写入后调）：清缓存 + 重新读 .env + settings 表。"""
+    reset_settings_cache()
+    return get_settings()
+
+
+def patch_settings(
+    mode: str | None = None,
+    deepseek_key: str | None = None,
+    embedding_key: str | None = None,
+) -> Settings:
+    """直接打补丁内存单例（设置 API 用）。
+
+    与 reload_settings() 的区别：reload 从 DB_PATH 重读（生产 db 路径 = app.state.db
+    一致；测试注入临时 db 路径不同 → 会读错）。本函数从请求值直接改单例，跨场景一致；
+    db 写入（upsert_setting）仅用于重启持久化——重启时 get_settings 读 DB_PATH
+    （生产 = 持久化 db）自动应用。
+    """
+    s = get_settings()
+    if mode == "demo":
+        s.MOCK_MODE = True
+    elif mode == "agent":
+        s.MOCK_MODE = False
+    if deepseek_key:
+        s.DEEPSEEK_API_KEY = deepseek_key
+    if embedding_key:
+        s.EMBEDDING_API_KEY = embedding_key
+    return s

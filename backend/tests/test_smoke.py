@@ -14,4 +14,4 @@ def test_import_app() -> None:
     """app 包可被正常导入。"""
     import app
 
-    assert app.__version__ == "0.1.0"
+    assert app.__version__ == "1.0.0"

@@ -1,17 +1,19 @@
-# docker-compose.yml（占位，M6 完善）
-# M6 目标：一键启动后端 + 前端 + 持久化数据卷
-#
-# services:
-#   backend:
-#     build: ./backend
-#     ports:
-#       - "8000:8000"
-#     env_file: .env
-#     volumes:
-#       - ./data:/app/data
-#   frontend:
-#     build: ./frontend
-#     ports:
-#       - "5173:5173"
-#     depends_on:
-#       - backend
+# 一键启动：单服务（前端构建产物由后端托管，SPA fallback 已在 main.py 启用）
+# 用法：docker compose up -d --build → 浏览器打开 http://localhost:8000
+# 无 .env / 无 Key 也可启动：默认进入 demo（mock）模式可体验 UI；Key 推荐走 UI「设置」页
+#   持久化到 data 卷（settings 表），容器重建不丢。
+# 如已有 .env 想注入静态配置，可：docker compose up -d --env-file .env（可选）
+services:
+  agent-research:
+    build: .
+    image: competing-products-agent:1.0.0
+    container_name: agent-research
+    ports:
+      - "8000:8000"
+    environment:
+      # 兜底：无 .env 时仍可启动（无 Key → 自动 mock 模式，可体验 UI）
+      - DB_PATH=/data/agent.db
+      - LOG_DIR=/data/logs
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

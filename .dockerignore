@@ -1,0 +1,26 @@
+# 构建上下文排除：减小镜像、避免泄露本地数据/密钥
+.venv/
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 运行时数据与密钥（绝不进镜像）
+.env
+data/
+eval/report_*.json
+
+# 文档与无关产物
+.git/
+.gitignore
+.DS_Store
+*.log
