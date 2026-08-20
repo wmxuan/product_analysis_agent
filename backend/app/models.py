@@ -36,6 +36,7 @@ class Task(BaseModel):
     search_budget: int | None = None
     max_steps: int | None = None
     current_round: int = 1
+    searches_done: int = 0
     created_at: str = ""
     updated_at: str = ""
 

@@ -37,7 +37,7 @@ class TaskStatus(str, Enum):
 
 # 合法转换表（from → 允许的 to 集合）。终态空集表示不可再转。
 TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
-    TaskStatus.PENDING: {TaskStatus.INTENT, TaskStatus.FAILED},
+    TaskStatus.PENDING: {TaskStatus.INTENT, TaskStatus.FAILED, TaskStatus.CANCELLED},
     TaskStatus.INTENT: {
         TaskStatus.AWAITING_INPUT,
         TaskStatus.KNOWLEDGE,

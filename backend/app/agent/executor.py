@@ -118,7 +118,7 @@ async def run_task(
                 },
             )
             if auto_confirm:
-                await _confirm_and_index(task_id, db, embedding, tm, sink)
+                await confirm_task(task_id, sink, db=db, embedding=embedding)
             return
 
         # ===== VERIFY / REFRESH → PLANNED → SEARCHING ⇄ JUDGING → WRITING =====
@@ -141,6 +141,9 @@ async def run_task(
 
         # 至少一轮 SEARCHING→JUDGING（即使 budget=0 也走一次以合法转入 WRITING）
         while True:
+            # 协作式取消：每轮检查任务是否被 CANCELLED
+            if await _is_cancelled(task_id, tm, sink):
+                return
             await tm.transition(task_id, TaskStatus.SEARCHING)
             if ki < len(keywords) and searches_done < budget:
                 kw = keywords[ki]
@@ -149,6 +152,7 @@ async def run_task(
                     await _search_fetch_upsert(task_id, kw, mem, sink)
                     await mem.mark_searched(kw)
                 searches_done += 1
+                await db.update_task(task_id, searches_done=searches_done)
             steps += 1
 
             await tm.transition(task_id, TaskStatus.JUDGING)
@@ -178,6 +182,8 @@ async def run_task(
                 )
 
         # ===== WRITING =====
+        if await _is_cancelled(task_id, tm, sink):
+            return
         await tm.transition(task_id, TaskStatus.WRITING)
         await sink.emit(task_id, {"type": "status", "state": "WRITING"})
         base = fd.hits if fd.strategy == "verify" else None
@@ -195,8 +201,15 @@ async def run_task(
             },
         )
         if auto_confirm:
-            await _confirm_and_index(task_id, db, embedding, tm, sink)
+            await confirm_task(task_id, sink, db=db, embedding=embedding)
 
+    except TaskStateError:
+        # 协作式取消竞态安全网：转换失败因任务已被 CANCELLED → 优雅退出不 fail
+        cur = await tm.get(task_id)
+        if cur is not None and cur.status == TaskStatus.CANCELLED.value:
+            await sink.emit(task_id, {"type": "status", "state": "CANCELLED"})
+            return
+        raise
     except Exception as e:  # noqa: BLE001 - 顶层兜底，记失败码
         await tm.fail(task_id, "EXECUTOR_ERROR", str(e))
         await sink.emit(task_id, {"type": "error", "code": "EXECUTOR_ERROR", "message": str(e)})
@@ -224,6 +237,15 @@ async def _search_fetch_upsert(
         if fetched >= max_fetch:
             break
     await sink.emit(task_id, {"type": "search_round", "keyword": keyword, "fetched": fetched})
+
+
+async def _is_cancelled(task_id: str, tm: TaskManager, sink: EventSink) -> bool:
+    """协作式取消检查：任务被置 CANCELLED 则 emit 并返回 True（优雅退出）。"""
+    t = await tm.get(task_id)
+    if t is not None and t.status == TaskStatus.CANCELLED.value:
+        await sink.emit(task_id, {"type": "status", "state": "CANCELLED"})
+        return True
+    return False
 
 
 async def _judge(
@@ -272,24 +294,34 @@ async def _reuse_report(task_id: str, hits: list, db: Database) -> None:
     await db.insert_note(task_id, f"reuse_source: report://{top.task_id} score={top.score:.3f}")
 
 
-async def _confirm_and_index(
+async def confirm_task(
     task_id: str,
-    db: Database,
-    embedding: EmbeddingClient,
-    tm: TaskManager,
-    sink: EventSink,
-) -> None:
-    """REVIEW → CONFIRMED → 标记确认 → 报告切块入库 → DONE。"""
+    sink: EventSink | None = None,
+    *,
+    db: Database | None = None,
+    embedding: EmbeddingClient | None = None,
+) -> int:
+    """REVIEW → CONFIRMED → DONE：标记确认 → 报告切块入库 → 状态推进。
+
+    M4 API confirm 与 demo auto_confirm 共用此入口（DRY）。
+    完成 emit {"type":"status","state":"DONE","indexed_chunks":n}（"status" 类型，
+    与报告生成完成的 report_ready 区分语义）。返回入库块数（无报告返回 0）。
+    """
+    sink = sink or LogEventSink()
+    db = db or await _ensure_db()
+    embedding = embedding or get_embedding(get_settings())
+    tm = TaskManager(db)
     report = await db.get_report(task_id)
     if report is None:
-        return
-    await db.update_report_status(task_id, "confirmed")
+        await sink.emit(task_id, {"type": "error", "code": "NO_REPORT", "message": "无报告可确认"})
+        return 0
     await db.mark_confirmed(task_id)
-    report.status = "confirmed"
     n = await rag.index_report(report, embedding, db)
+    await db.update_report_status(task_id, "confirmed")
     await tm.transition(task_id, TaskStatus.CONFIRMED)
     await tm.transition(task_id, TaskStatus.DONE)
-    await sink.emit(task_id, {"type": "confirmed", "indexed_chunks": n, "status": "DONE"})
+    await sink.emit(task_id, {"type": "status", "state": "DONE", "indexed_chunks": n})
+    return n
 
 
 # ===== 反馈迭代（REVIEW → 增量重写）=====

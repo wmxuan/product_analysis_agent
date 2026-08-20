@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'PENDING',
   search_budget INTEGER, max_steps INTEGER,
   current_round INTEGER DEFAULT 1,
+  searches_done INTEGER DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sources (
@@ -70,6 +71,7 @@ _TASK_FIELDS = {
     "search_budget",
     "max_steps",
     "current_round",
+    "searches_done",
 }
 
 
@@ -373,12 +375,44 @@ class Database:
             return None
         return r
 
+    async def get_report_by_id(self, report_id: int) -> Report | None:
+        """按 reports.id 查报告（refresh_report_id 存在性校验 / mark-stale 用）。"""
+        async with self._lock:
+            cur = await self._conn.execute("SELECT * FROM reports WHERE id=?", (report_id,))
+            row = await cur.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        return Report(
+            id=d["id"],
+            task_id=d["task_id"],
+            sections=json.loads(d["sections"]),
+            coverage=json.loads(d["coverage"]),
+            status=d["status"],
+            version=d["version"],
+            researched_at=d["researched_at"],
+            volatility=d["volatility"],
+            freshness_status=d["freshness_status"],
+        )
+
     async def update_freshness(self, task_id: str, status: str) -> None:
         async with self._lock:
             await self._conn.execute(
                 "UPDATE reports SET freshness_status=? WHERE task_id=?", (status, task_id)
             )
             await self._conn.commit()
+
+    async def update_report_freshness_by_report_id(self, report_id: int, status: str) -> bool:
+        """按 reports.id 更新 freshness_status。返回是否命中行（False → 报告不存在）。
+
+        幂等：已为该 status 时仍返回 True（UPDATE 命中行即 True）。
+        """
+        async with self._lock:
+            cur = await self._conn.execute(
+                "UPDATE reports SET freshness_status=? WHERE id=?", (status, report_id)
+            )
+            await self._conn.commit()
+            return cur.rowcount > 0
 
     async def update_report_status(self, task_id: str, status: str) -> None:
         """更新报告状态（confirmed/draft）不递增 version（确认非新研究版本）。"""

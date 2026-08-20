@@ -172,3 +172,60 @@ def _reset_tools_deps():
     _reset()
     yield
     _reset()
+
+
+# ===== M4 API 测试夹具 =====
+@pytest.fixture
+async def app(mock_settings, db):
+    """FastAPI 应用（注入测试 db，mock 模式）。
+
+    ASGITransport 不跑 lifespan，故手动初始化 app.state（broker/task_manager + on_startup）。
+    """
+    import asyncio
+
+    from app.api.sse import TaskBroker
+    from app.api.task_manager import TaskManager
+    from app.infra.config import get_settings
+    from app.main import create_app
+
+    application = create_app(db=db)
+    application.state.broker = TaskBroker()
+    application.state.task_manager = TaskManager(
+        application.state.broker,
+        asyncio.Semaphore(get_settings().MAX_CONCURRENCY),
+        db,
+    )
+    await application.state.task_manager.on_startup()
+    yield application
+    # 清理残留后台任务，防事件循环告警
+    tm = application.state.task_manager
+    for t in list(tm._tasks.values()):
+        t.cancel()
+    for t in list(tm._tasks.values()):
+        try:
+            await t
+        except BaseException:  # noqa: BLE001
+            pass
+
+
+@pytest.fixture
+async def client(app):
+    """httpx AsyncClient（ASGITransport，不走真实网络）。"""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+async def poll_status(client, task_id, target, timeout=10.0):
+    """轮询任务状态直到 target（或超时）。返回最终任务 dict。"""
+    import asyncio
+
+    deadline = asyncio.get_event_loop().time() + timeout
+    last = None
+    while asyncio.get_event_loop().time() < deadline:
+        r = await client.get(f"/api/v1/tasks/{task_id}")
+        last = r.json()
+        if last.get("status") in (target if isinstance(target, (set, tuple)) else (target,)):
+            return last
+        await asyncio.sleep(0.05)
+    return last
