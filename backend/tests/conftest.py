@@ -22,8 +22,13 @@ if str(BACKEND) not in sys.path:
 
 
 @pytest.fixture(autouse=True)
-def _reset_settings_cache():
-    """每测试前重置 Settings 单例缓存，防跨测试污染。"""
+def _reset_settings_cache(monkeypatch, tmp_path):
+    """每测试前重置 Settings 单例缓存 + DB_PATH 指向临时空库。
+
+    防跨测试污染 + 避免读到用户 data/agent.db 中持久化的 settings 表覆盖
+    （如 mode=agent / deepseek_key），导致测试环境 mock 被翻转。
+    """
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "test_settings.db"))
     from app.infra.config import reset_settings_cache
 
     reset_settings_cache()
@@ -32,9 +37,14 @@ def _reset_settings_cache():
 
 
 @pytest.fixture
-def mock_settings(monkeypatch):
-    """返回强制 mock 模式的 Settings（不触网）。"""
+def mock_settings(monkeypatch, tmp_path):
+    """返回强制 mock 模式的 Settings（不触网）。
+
+    DB_PATH 指向临时空库，避免读到用户 data/agent.db 中持久化的
+    settings 表覆盖（如 mode=agent）导致 MOCK_MODE 被翻转。
+    """
     monkeypatch.setenv("MOCK_MODE", "true")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "mock_settings.db"))
     from app.infra.config import get_settings, reset_settings_cache
 
     reset_settings_cache()
@@ -42,14 +52,16 @@ def mock_settings(monkeypatch):
 
 
 @pytest.fixture
-def real_settings(monkeypatch):
+def real_settings(monkeypatch, tmp_path):
     """返回真实模式（有 Key、非 mock）的 Settings，用于测真实适配器路径。
 
     仍注入 fake client 离线跑，不触真实 API。
+    DB_PATH 指向临时库避免读到用户 settings 表覆盖。
     """
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
     monkeypatch.setenv("EMBEDDING_API_KEY", "sk-emb-key")
     monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "real_settings.db"))
     from app.infra.config import get_settings, reset_settings_cache
 
     reset_settings_cache()

@@ -7,6 +7,8 @@
 # ===== 运行时数据（SQLite/日志）=====
 data/*
 !data/.gitkeep
+# 后端运行时库与日志（config.py 的 DB_PATH/LOG_DIR 落在 backend/data/）
+backend/data/
 
 # ===== 评测报告（运行时产物，仅保留 dataset 与 baseline）=====
 eval/report_*.json
@@ -41,3 +43,4 @@ Thumbs.db
 # ===== IDE =====
 .vscode/
 .idea/
+.trae/

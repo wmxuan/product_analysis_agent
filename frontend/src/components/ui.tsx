@@ -1,7 +1,7 @@
-// 共享 UI：状态徽标 + 三态（loading/empty/error）+ 新鲜度徽标。
+// 共享 UI：状态徽标 + 三态（loading/empty/error）+ 新鲜度徽标 + 通用 Modal。
 // 9 组件与 3 页面复用，保持一致呈现。
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { TaskStatus } from "../types";
 
 /** 状态 → 徽标 class（对应 global.css）。 */
@@ -146,5 +146,107 @@ export function Card({
       ) : null}
       <div className="card-body">{children}</div>
     </div>
+  );
+}
+
+/**
+ * 通用 Modal 弹窗：遮罩 + 居中卡片 + ESC/点遮罩关闭。
+ * 复用方：NewResearchModal（任务列表页新建研究）。
+ */
+export function Modal({
+  open,
+  title,
+  icon,
+  onClose,
+  children,
+  width = 560,
+}: {
+  open: boolean;
+  title: string;
+  icon?: string;
+  onClose: () => void;
+  children: ReactNode;
+  width?: number;
+}) {
+  // ESC 关闭
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    // 打开时禁用 body 滚动
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div
+        className="modal-card"
+        style={{ maxWidth: width }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          {icon ? <span className="ico">{icon}</span> : null}
+          <span>{title}</span>
+          <button className="modal-close" onClick={onClose} aria-label="关闭">
+            ×
+          </button>
+        </div>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 二次确认弹窗：基于 Modal 封装，用于删除等不可逆操作的确认。
+ * danger=true 时确认按钮走红色警示样式。
+ */
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = "确认",
+  cancelLabel = "取消",
+  danger = false,
+  loading = false,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  message: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  loading?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal open={open} title={title} icon="⚠️" onClose={onClose} width={440}>
+      <div className="confirm-dialog">
+        <div className="confirm-message">{message}</div>
+        <div className="confirm-actions">
+          <button className="btn btn-ghost" onClick={onClose} disabled={loading}>
+            {cancelLabel}
+          </button>
+          <button
+            className={`btn ${danger ? "btn-danger" : ""}`}
+            onClick={onConfirm}
+            disabled={loading}
+          >
+            {loading ? "处理中…" : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

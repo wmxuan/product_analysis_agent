@@ -1,11 +1,11 @@
-// 知识库页。GET /knowledge/reports 列表 + 搜索框 + 标记过时（乐观更新徽标）+ 重新研究（带 refresh_report_id）。
+// 知识库页。GET /knowledge/reports 列表 + 搜索框 + 标记过时（乐观更新徽标）。
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, NetworkError } from "../api/restClient";
 import type { KnowledgeSearchHit, ReportMeta } from "../types";
 import { COVERAGE_STEPS } from "../types";
-import { ErrorState, Spinner, freshnessBadge } from "../components/ui";
+import { ConfirmDialog, ErrorState, Spinner, Toast, freshnessBadge } from "../components/ui";
 
 export function KnowledgeLibraryPage() {
   const [reports, setReports] = useState<ReportMeta[] | null>(null);
@@ -14,6 +14,18 @@ export function KnowledgeLibraryPage() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<KnowledgeSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+
+  // 删除二次确认
+  const [delTarget, setDelTarget] = useState<ReportMeta | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // 删除失败的错误：留在弹窗内展示，不抹掉知识库列表
+  const [delErr, setDelErr] = useState<string | null>(null);
+  // 删除成功 toast（全区 fixed 定位）
+  const [toast, setToast] = useState<{ kind: "ok" | "err"; msg: string } | null>(null);
+  const flash = (kind: "ok" | "err", msg: string) => {
+    setToast({ kind, msg });
+    setTimeout(() => setToast(null), 2400);
+  };
 
   const navigate = useNavigate();
 
@@ -61,19 +73,22 @@ export function KnowledgeLibraryPage() {
     }
   };
 
-  const onReresearch = (r: ReportMeta) => {
-    // 带 refresh_report_id 发起新研究 → 跳详情
-    void (async () => {
-      try {
-        const { task_id } = await api.createResearch({
-          topic: r.topic,
-          refresh_report_id: r.report_id,
-        });
-        navigate(`/task/${task_id}`);
-      } catch (e) {
-        setErr(msg(e));
-      }
-    })();
+  const onDeleteConfirm = async () => {
+    if (!delTarget) return;
+    setDeleting(true);
+    setDelErr(null);
+    try {
+      await api.deleteTask(delTarget.task_id);
+      // 本地立即移除
+      setReports((cur) => (cur ?? []).filter((r) => r.task_id !== delTarget.task_id));
+      setDelTarget(null);
+      flash("ok", "知识已删除");
+    } catch (e) {
+      // 失败：保留弹窗，把原因展示在弹窗内，不抹掉列表
+      setDelErr(msg(e));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -160,7 +175,7 @@ export function KnowledgeLibraryPage() {
                 <div className="actions">
                   <button
                     className="btn btn-ghost btn-sm"
-                    onClick={() => navigate(`/task/${r.task_id}`)}
+                    onClick={() => navigate(`/knowledge/details/${r.task_id}`)}
                   >
                     查看详情
                   </button>
@@ -171,8 +186,15 @@ export function KnowledgeLibraryPage() {
                   >
                     标记过时
                   </button>
-                  <button className="btn btn-sm" onClick={() => onReresearch(r)}>
-                    重新研究
+                  <button
+                    className="btn btn-ghost btn-sm btn-danger-ghost"
+                    onClick={() => {
+                      setDelErr(null);
+                      setDelTarget(r);
+                    }}
+                    title="删除此知识"
+                  >
+                    删除
                   </button>
                 </div>
               </div>
@@ -180,6 +202,31 @@ export function KnowledgeLibraryPage() {
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={delTarget !== null}
+        title="删除知识"
+        danger
+        loading={deleting}
+        confirmLabel="删除"
+        message={
+          delErr ? (
+            <span className="error-text">{delErr}</span>
+          ) : (
+            <>
+              确定要删除知识「{delTarget?.topic}」吗？
+              <br />
+              <span className="muted" style={{ fontSize: 12 }}>
+                删除后该内容将从知识库移除，不再显示，也不会回到任务列表。
+              </span>
+            </>
+          )
+        }
+        onConfirm={() => void onDeleteConfirm()}
+        onClose={() => (deleting ? undefined : setDelTarget(null))}
+      />
+
+      {toast ? <Toast kind={toast.kind} message={toast.msg} /> : null}
     </div>
   );
 }

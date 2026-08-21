@@ -1,106 +1,65 @@
-// 任务历史列表页。GET /tasks 列表 + 状态徽标 + 新建按钮。
-// 三态：加载中 / 空状态（引导） / 错误（重试）。
+// 任务工作台外壳（ChatGPT 式双栏布局）。
+// 路由（嵌套）：
+//   /taskList         → 本外壳；index 路由自动跳到最近一个任务（无任务则空态）
+//   /taskList/:id     → 本外壳 + 右栏渲染 TaskDetailPage
+//
+// 布局：
+//   ┌──────────┬──────────────────────────┐
+//   │ Sidebar  │  Outlet (TaskDetailPage) │
+//   │ 任务列表  │  当前任务详情            │
+//   │ + 新建    │  （进度流/报告/确认…）   │
+//   └──────────┴──────────────────────────┘
+// 左栏常驻、独立滚动；右栏独立滚动。切换任务只重渲染右栏，左栏不动。
 
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api, ApiError, NetworkError } from "../api/restClient";
-import type { TaskListItem, TaskStatus } from "../types";
-import { statusLabel, taskCardClass } from "../components/ui";
-import { ErrorState, Spinner } from "../components/ui";
+import { useEffect, useRef } from "react";
+import { Outlet, useNavigate } from "react-router-dom";
+import { api } from "../api/restClient";
+import { TaskListSidebar } from "../components/TaskListSidebar";
 
 export function TaskListPage() {
-  const [items, setItems] = useState<TaskListItem[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
   const navigate = useNavigate();
+  const jumpedRef = useRef(false); // 防止 StrictMode 双触发重复跳转
 
-  const load = async () => {
-    setErr(null);
-    setItems(null);
-    try {
-      const { tasks } = await api.listTasks();
-      setItems(tasks);
-    } catch (e) {
-      setErr(msg(e));
-    }
-  };
-
+  // 本组件作为外壳始终挂载；仅在"未选中任务"（即访问 /taskList 无 id）时触发一次自动跳转。
+  // 跳转目标改为 /taskList/:id 后，本组件仍挂载（外壳不变），Outlet 切换到 TaskDetailPage。
   useEffect(() => {
-    void load();
-  }, []);
+    if (jumpedRef.current) return;
+    jumpedRef.current = true;
+    (async () => {
+      try {
+        const { tasks } = await api.listTasks(true);
+        if (tasks.length > 0) {
+          // 后端 ORDER BY created_at DESC，首条即最近
+          navigate(`/taskList/${tasks[0].id}`, { replace: true });
+        }
+      } catch {
+        // 失败静默：右栏 index 路由会显示空态/重试
+      }
+    })();
+  }, [navigate]);
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>任务历史</h1>
-        <button className="btn" onClick={() => navigate("/task/new")}>
-          + 新建研究
-        </button>
-      </div>
-
-      {err ? (
-        <ErrorState message={err} onRetry={load} />
-      ) : items === null ? (
-        <Spinner label="加载任务列表…" />
-      ) : items.length === 0 ? (
-        <div className="card">
-          <div className="card-body">
-            <div className="state">
-              <div className="ico">🔬</div>
-              <div className="msg">
-                <strong>还没有研究任务</strong>
-                <div className="muted">点击「新建研究」开始第一次竞品研究</div>
-              </div>
-              <button className="btn" onClick={() => navigate("/task/new")} style={{ marginTop: 8 }}>
-                开始第一份研究 →
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="task-list">
-          {items.map((t) => (
-            <div
-              key={t.id}
-              className={taskCardClass(t.status)}
-              onClick={() => navigate(`/task/${t.id}`)}
-            >
-              <div className="topic">{t.entity ?? t.topic}</div>
-              <div className="meta">
-                <span className={`badge ${badgeCls(t.status)}`}>{statusLabel(t.status)}</span>
-                <span className="tag">{t.depth}</span>
-                <span>· {fmt(t.updated_at || t.created_at)}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+    <div className="workspace">
+      <TaskListSidebar />
+      <main className="workspace-main">
+        <Outlet />
+      </main>
     </div>
   );
 }
 
-function badgeCls(status: TaskStatus): string {
-  if (status === "DONE") return "badge-done";
-  if (status === "FAILED") return "badge-failed";
-  if (status === "REVIEW") return "badge-review";
-  if (status === "CANCELLED") return "badge-cancel";
-  return "badge-active";
-}
-
-function fmt(iso: string): string {
-  if (!iso) return "—";
-  try {
-    const d = new Date(iso);
-    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(
-      d.getMinutes(),
-    ).padStart(2, "0")}`;
-  } catch {
-    return iso;
-  }
-}
-
-function msg(e: unknown): string {
-  if (e instanceof NetworkError) return e.message;
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "未知错误";
+/** index 路由占位：访问 /taskList（无 id）时右栏渲染。
+ *  TaskListPage 的 useEffect 会异步跳到最近任务；跳转前显示此空态。 */
+export function TaskListEmptyRoute() {
+  return (
+    <div className="workspace-empty">
+      <div className="ico">📋</div>
+      <div className="msg">
+        <strong>选择一个任务查看详情</strong>
+        <div className="muted">
+          左栏选择已有任务，或点击「+ 新建」开始新的研究
+        </div>
+      </div>
+    </div>
+  );
 }

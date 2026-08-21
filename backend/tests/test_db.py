@@ -202,7 +202,8 @@ async def test_report_upsert_version_increment(db):
     got = await db.get_report(t.id)
     assert got is not None
     assert got.version == 1
-    assert got.coverage == {"1": 100}
+    # coverage 数字键被 normalize_coverage_keys 归一化为语义键（1→background）
+    assert got.coverage == {"background": 100}
 
     # 再次 upsert → version 2
     r2 = Report(
@@ -213,12 +214,64 @@ async def test_report_upsert_version_increment(db):
     await db.upsert_report(r2)
     got = await db.get_report(t.id)
     assert got.version == 2
-    assert got.coverage == {"1": 50, "2": 50}
+    assert got.coverage == {"background": 50, "solution": 50}
 
-    # 请求旧版本 → None
-    assert await db.get_report(t.id, version=1) is None
+    # 请求旧版本（V2 后新增 report_versions 快照表）→ 可查
+    v1 = await db.get_report(t.id, version=1)
+    assert v1 is not None
+    assert v1.version == 1
+    assert v1.sections == [{"section": "1", "content": "v1"}]
+    assert v1.coverage == {"background": 100}
     # 请求当前版本 → 返回
     assert await db.get_report(t.id, version=2) is not None
+    # 不存在版本 → None
+    assert await db.get_report(t.id, version=7) is None
+    # list_report_versions：2 个版本，按版本正序（dict 形式：version/saved_at/status）
+    vs = await db.list_report_versions(t.id)
+    assert [v["version"] for v in vs] == [1, 2]
+
+
+async def test_publish_report_version_promotes_selected_version(db):
+    """确认定稿指定版本：把该版本内容写回 reports 主表并标 confirmed。
+
+    知识库只读 reports 主表，因此选定 v1 入库后，get_report(主表) 返回 v1 内容，
+    而 v2 内容仅留在 report_versions 历史快照（不进知识库）。
+    """
+    t = await db.create_task(topic="X", entity=None, category=None)
+    # v1 内容
+    await db.upsert_report(
+        Report(task_id=t.id, sections=[{"section": "1", "content": "V1 文档"}], coverage={"1": 100})
+    )
+    # v2 内容（最新，upsert 递增到 version=2）
+    await db.upsert_report(
+        Report(task_id=t.id, sections=[{"section": "1", "content": "V2 文档"}], coverage={"1": 100})
+    )
+    # 此时主表 = 最新 v2
+    latest = await db.get_report(t.id)
+    assert latest.version == 2
+    assert latest.sections == [{"section": "1", "content": "V2 文档"}]
+    assert latest.status == "draft"
+
+    # 取 v1 快照，确认定稿 v1（而非最新 v2）
+    v1 = await db.get_report(t.id, version=1)
+    assert v1 is not None
+    await db.publish_report_version(t.id, 1, v1)
+
+    # 主表现在 = v1 内容 + confirmed + version=1
+    pub = await db.get_report(t.id)
+    assert pub.version == 1
+    assert pub.sections == [{"section": "1", "content": "V1 文档"}]
+    assert pub.status == "confirmed"
+
+    # 历史快照仍在（v1/v2 都可查），但知识库只读主表 → 只展示 v1
+    v2 = await db.get_report(t.id, version=2)
+    assert v2 is not None
+    assert v2.sections == [{"section": "1", "content": "V2 文档"}]
+    # 知识库列表只读主表，命中且 coverage 为 v1（已归一化，键 1→background）
+    reps = await db.list_confirmed_reports()
+    hit = next((r for r in reps if r["task_id"] == t.id), None)
+    assert hit is not None
+    assert hit["coverage"] == {"background": 100}
 
 
 async def test_report_missing_returns_none(db):

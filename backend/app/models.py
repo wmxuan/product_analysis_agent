@@ -39,6 +39,7 @@ class Task(BaseModel):
     searches_done: int = 0
     created_at: str = ""
     updated_at: str = ""
+    deleted: int = 0
 
 
 class Source(BaseModel):

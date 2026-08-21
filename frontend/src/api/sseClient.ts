@@ -24,8 +24,20 @@ interface SSEClient {
 const MAX_RETRIES = 3;
 const POLL_INTERVAL_MS = 5000;
 
-/** 订阅任务事件流。返回 {stop}。 */
-export function useTaskEvents(taskId: string, handlers: EventHandlers): SSEClient {
+/** 订阅任务事件流。返回 {stop}。
+ *
+ *  @param taskId 任务 ID
+ *  @param handlers 事件处理回调
+ *  @param replay 是否要求后端先回放已经发生过的历史事件，再推送后续增量：
+ *    - true（默认）：先回放历史，适合 "刷新页面但没拉过 /event_history" 场景。
+ *    - false：只收订阅之后的新事件。用于前端已经通过 `GET /tasks/{id}/event_history`
+ *      把历史一次性拉到 store.events 了，避免 SSE 再发一遍 → 进度流重复两遍。
+ */
+export function useTaskEvents(
+  taskId: string,
+  handlers: EventHandlers,
+  replay: boolean = true,
+): SSEClient {
   let es: EventSource | null = null;
   let stopped = false;
   let retryCount = 0;
@@ -53,6 +65,7 @@ export function useTaskEvents(taskId: string, handlers: EventHandlers): SSEClien
   }
 
   // 轮询兜底：连续重连失败或后端短暂不可达时使用。
+  let prevState: TaskStatus | null = null;
   async function poll(): Promise<void> {
     if (stopped) return;
     try {
@@ -61,9 +74,33 @@ export function useTaskEvents(taskId: string, handlers: EventHandlers): SSEClien
       handlers.onFallback?.(false);
       // 到达终态 → 通知并停止
       if (TERMINAL_STATUSES.has(task.status)) {
+        // 终态事件（通过 onEvent 写入 UI 事件流）
+        handlers.onEvent({
+          type: "status",
+          state: task.status,
+          ts: new Date().toISOString(),
+        });
         handlers.onTerminal?.(task.status);
         teardown();
         return;
+      }
+      // 非终态：状态变化时发一条 synthetic status 事件，同步到 UI（store 也能据此补拉报告）
+      if (prevState !== task.status) {
+        prevState = task.status;
+        handlers.onEvent({
+          type: "status",
+          state: task.status,
+          ts: new Date().toISOString(),
+        });
+      }
+      // REVIEW/DONE 到达但未开 SSE：需要补拉报告/反馈（交给 store 基于 status 事件自行判断太弱）
+      if (task.status === "REVIEW" || task.status === "DONE") {
+        handlers.onEvent({
+          type: "report_ready",
+          version: 1,
+          strategy: "refresh",
+          ts: new Date().toISOString(),
+        });
       }
       // 否则继续轮询；同时尝试恢复 SSE
       retryCount = 0;
@@ -90,7 +127,8 @@ export function useTaskEvents(taskId: string, handlers: EventHandlers): SSEClien
       es.onerror = null;
       es.close();
     }
-    es = new EventSource(`/api/v1/tasks/${taskId}/events`);
+    const qs = new URLSearchParams({ replay: replay ? "true" : "false" });
+    es = new EventSource(`/api/v1/tasks/${taskId}/events?${qs.toString()}`);
 
     es.onmessage = (msg: MessageEvent) => {
       retryCount = 0; // 收到任意消息说明连接健康

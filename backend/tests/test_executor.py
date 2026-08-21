@@ -55,13 +55,17 @@ async def test_run_task_reaches_review_with_report(mock_settings, db, mock_emb, 
 
 
 async def test_react_loop_iterates_then_writes(mock_settings, db, mock_emb, mock_search):
-    """mock 下至少一轮 SEARCHING→JUDGING，且 budget 内收敛（非满 budget）。"""
+    """mock 下至少一轮 SEARCHING→JUDGING，且 budget 内收敛（非满 budget）。
+
+    SEARCH_MAX_FETCH=5 后首轮可能直接 sufficient（v1 正常行为），
+    故断言 ≥1 轮而非 ≥2（收敛即可）。
+    """
     tm = TaskManager(db)
     tid = await _make_task(tm)
     sink = _CapturingSink()
     await run_task(tid, sink, db=db, embedding=mock_emb, search=mock_search)
     judge_events = [e for e in sink.events if e.get("type") == "judge"]
-    assert len(judge_events) >= 2  # 至少两轮
+    assert len(judge_events) >= 1  # 至少一轮
     assert judge_events[-1]["sufficient"] is True  # 末轮达标收敛
 
 

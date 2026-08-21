@@ -78,7 +78,7 @@ export interface ReportSection {
 
 /** GET /tasks/{id}/report 响应。 */
 export interface Report {
-  id: number;
+  id: number | null;
   task_id: string;
   sections: ReportSection[];
   coverage: Record<string, number>;
@@ -89,6 +89,13 @@ export interface Report {
   freshness_status: "fresh" | "stale" | "unknown";
 }
 
+/** GET /tasks/{id}/report_versions 返回项。 */
+export interface ReportVersion {
+  version: number;
+  saved_at: string | null;
+  status: string;
+}
+
 /** GET /tasks/{id}/feedbacks 项。 */
 export interface Feedback {
   id: number;
@@ -96,6 +103,29 @@ export interface Feedback {
   message: string;
   round: number | null;
   created_at: string | null;
+}
+
+/** GET /tasks/{id}/library：动态素材接口返回结构。 */
+export interface TaskLibrary {
+  task_id: string;
+  summary: {
+    total_sources: number;
+    total_chunks: number;
+    confirmed_chunks: number;
+  };
+  notes: {
+    id: number;
+    content: string;
+    created_at: string | null;
+  }[];
+  sources: {
+    id: number | null;
+    url: string;
+    title: string | null;
+    status: string | null;
+    chunk_count: number;
+    fetched_at: string | null;
+  }[];
 }
 
 /** 历史知识命中（GET /tasks/{id}.knowledge_hits）。 */
@@ -128,12 +158,23 @@ export interface ReportMeta {
   coverage: Record<string, number>;
 }
 
+/** SSE 搜索命中项（search_hit 事件内的单条结果）。 */
+export interface SearchHitItem {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
 /** SSE 事件（§5.2 协议）。按 type 分发，常用字段做可选。 */
 export interface SSEEvent {
   type:
     | "status"
     | "plan"
     | "search"
+    | "search_round"
+    | "search_hit"
+    | "search_fail"
+    | "fetch_fail"
     | "fetch"
     | "index"
     | "note"
@@ -143,25 +184,39 @@ export interface SSEEvent {
     | "report_ready"
     | "done"
     | "error"
-    | "replan";
+    | "replan"
+    | "judge"
+    | "knowledge_hits";
   state?: TaskStatus;
   entity?: string;
   keywords?: string[];
+  keyword?: string;
   url?: string;
   title?: string;
   total_chunks?: number;
   total_sources?: number;
+  fetched?: number;
+  new_urls?: number;
   fetched_urls?: string[];
   step?: string;
   coverage?: Record<string, number>;
   section?: ReportSection;
   version?: number;
   strategy?: "reuse" | "verify" | "refresh";
-  hits?: KnowledgeHit[];
+  hits?: KnowledgeHit[] | SearchHitItem[];
+  total?: number;
+  text_len?: number;
+  chunks?: number;
+  hits_count?: number;
+  fetch_ok?: number;
   reason?: string;
   keywords_added?: string[];
   gaps?: string[];
   message?: string;
+  error?: string;
+  sufficient?: boolean;
+  steps?: number;
+  searches?: number;
   ts?: string;
 }
 
@@ -194,3 +249,29 @@ export const COVERAGE_STEPS: { key: string; label: string }[] = [
   { key: "business", label: "商业" },
   { key: "risk", label: "风险" },
 ];
+
+/** 数字键 → 字符串键映射（后端历史数据用 "1"-"6"，前端用字符串键）。 */
+const NUMERIC_STEP_MAP: Record<string, string> = {
+  "1": "background",
+  "2": "solution",
+  "3": "technology",
+  "4": "decision",
+  "5": "business",
+  "6": "risk",
+};
+
+/** 覆盖度键归一化：把数字键 "1"-"6" 转成字符串键 background/solution/...
+ *  共享给 taskStore（事件流覆盖度合并）和 KnowledgeDetailPage（已落库报告展示），
+ *  避免在两处重复实现同一逻辑。 */
+export function normalizeCoverageKeys(
+  raw: Record<string, number> | undefined | null,
+): Record<string, number> {
+  if (!raw) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const mapped = NUMERIC_STEP_MAP[k];
+    const key = mapped ?? k;
+    out[key] = typeof v === "number" ? v : Number(v) || 0;
+  }
+  return out;
+}

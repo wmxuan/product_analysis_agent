@@ -52,7 +52,7 @@ class TaskManager:
         async def _run() -> None:
             try:
                 async with self._semaphore:
-                    sink = SSESink(task_id, self.broker)
+                    sink = SSESink(task_id, self.broker, db=self._db)
                     await run_task(task_id, sink, db=self._db)
             except Exception:  # noqa: BLE001 - run_task 已 tm.fail+emit，这里仅记日志
                 logger.exception(f"research task {task_id} 后台执行异常")
@@ -64,20 +64,21 @@ class TaskManager:
         task_id: str,
         kind: Literal["feedback", "confirm"],
         message: str | None = None,
+        version: int | None = None,
     ) -> None:
         """轻量任务（不占并发槽）。
 
-        feedback → executor.apply_feedback；confirm → executor.confirm_task。
-        fire-and-forget；状态校验由路由层先做。
+        feedback → executor.apply_feedback；confirm → executor.confirm_task
+        （version 指定要定稿入库的版本，None 取最新）。fire-and-forget；状态校验由路由层先做。
         """
 
         async def _run() -> None:
             try:
-                sink = SSESink(task_id, self.broker)
+                sink = SSESink(task_id, self.broker, db=self._db)
                 if kind == "feedback":
                     await apply_feedback(task_id, message, sink, db=self._db)
                 elif kind == "confirm":
-                    await confirm_task(task_id, sink, db=self._db)
+                    await confirm_task(task_id, sink, db=self._db, version=version)
             except Exception:  # noqa: BLE001 - 子函数已 tm.fail+emit
                 logger.exception(f"incremental task {task_id} ({kind}) 后台执行异常")
 
@@ -91,6 +92,25 @@ class TaskManager:
         tm = AgentTaskManager(self._db)
         await tm.transition(task_id, TaskStatus.CANCELLED)
         await self.broker.publish(task_id, {"type": "status", "state": "CANCELLED"})
+
+    async def force_stop(self, task_id: str) -> bool:
+        """强制停止后台任务（删除任务时用）：cancel asyncio task 并移出跟踪表。
+
+        与 submit_cancel（协作式）不同，直接撤销后台协程，不等 executor 自行退出。
+        返回是否曾存在运行中的后台任务（False = 本就没在跑）。
+        """
+        t = self._tasks.pop(task_id, None)
+        if t is None:
+            return False
+        if not t.done():
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - 删除路径，吞掉 executor 残留异常
+                pass
+        return True
 
     def active_count(self) -> int:
         """当前未完成的后台任务数（调试/状态用）。"""

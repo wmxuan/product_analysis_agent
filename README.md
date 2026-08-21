@@ -61,8 +61,8 @@ bash start.sh      # 后台启动 → 自动打开浏览器
 |---|---|---|
 | `DEEPSEEK_API_KEY` | DeepSeek API Key（空则 mock；推荐走设置页配置） | 空 |
 | `LLM_BASE_URL` | LLM 接口（OpenAI 兼容） | `https://api.deepseek.com/v1` |
-| `MODEL_FLASH` | 轻量模型（意图/判断） | `deepseek-chat` |
-| `MODEL_PRO` | 强模型（写作） | `deepseek-reasoner` |
+| `MODEL_FLASH` | 轻量模型（意图/关键词规划） | `deepseek-V4-Flash` |
+| `MODEL_PRO` | 强模型（覆盖度判断/写作） | `deepseek-V4-Pro` |
 | `EMBEDDING_API_KEY` | Embedding 服务 Key（OpenAI 兼容，如硅基流动） | 空 |
 | `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | Embedding 接口/模型/维度 | `BAAI/bge-m3` / `1024` |
 | `SEARCH_PROVIDER` | `duckduckgo`（免费）/ `serper` | `duckduckgo` |

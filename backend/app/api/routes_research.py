@@ -28,7 +28,6 @@ _VALID_DEPTH = {"light", "standard", "deep"}
 class ResearchRequest(BaseModel):
     topic: str
     depth: str = "standard"
-    refresh_report_id: int | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -54,11 +53,7 @@ async def create_research(req: ResearchRequest, request: Request) -> dict:
     if req.depth not in _VALID_DEPTH:
         raise HTTPException(status_code=400, detail=f"depth 必须为 {_VALID_DEPTH}")
 
-    # refresh_report_id 存在性校验
-    if req.refresh_report_id is not None:
-        if await db.get_report_by_id(req.refresh_report_id) is None:
-            raise HTTPException(status_code=404, detail="refresh_report_id 不存在")
-
+    # refresh_report_id 已移除（不再支持基于历史报告的重新研究）
     s = get_settings()
     task = await db.create_task(req.topic, entity=None, category=None, depth=req.depth)
     await db.update_task(
@@ -66,8 +61,6 @@ async def create_research(req: ResearchRequest, request: Request) -> dict:
         search_budget=s.MAX_SEARCH_BUDGET,
         max_steps=s.MAX_STEPS,
     )
-    if req.refresh_report_id is not None:
-        await db.insert_note(task.id, f"以报告 {req.refresh_report_id} 为起点（refresh）")
 
     await tm.submit_research(task.id)
     return {"task_id": task.id}
@@ -87,7 +80,7 @@ async def feedback_task(task_id: str, req: FeedbackRequest, request: Request) ->
     if t.status != "REVIEW":
         raise HTTPException(status_code=400, detail=f"当前状态 {t.status} 不支持反馈（需 REVIEW）")
     if t.current_round >= MAX_ROUNDS:
-        raise HTTPException(status_code=409, detail="反馈已达上限，请新建任务重新研究")
+        raise HTTPException(status_code=409, detail="反馈已达上限，请新建任务继续研究")
 
     # 投影 new_round（apply_feedback 内部会真正 round_increment）
     new_round = min(t.current_round + 1, MAX_ROUNDS)
@@ -98,8 +91,15 @@ async def feedback_task(task_id: str, req: FeedbackRequest, request: Request) ->
 
 
 @router.post("/tasks/{task_id}/confirm")
-async def confirm_task_route(task_id: str, request: Request) -> dict:
-    """确认报告 → DONE。需 REVIEW。"""
+async def confirm_task_route(
+    task_id: str, request: Request, version: int | None = None
+) -> dict:
+    """确认报告 → DONE。需 REVIEW。
+
+    version（query，可选）：指定要定稿入库的版本号；省略则取最新版本（向后兼容）。
+    指定版本时校验其存在于该任务的版本快照中，不存在 → 400。只有选定版本进知识库，
+    其余版本不进。
+    """
     db = _get_db(request)
     tm = _get_tm(request)
 
@@ -108,8 +108,13 @@ async def confirm_task_route(task_id: str, request: Request) -> dict:
         raise HTTPException(status_code=404, detail="task not found")
     if t.status != "REVIEW":
         raise HTTPException(status_code=400, detail=f"当前状态 {t.status} 不可确认（需 REVIEW）")
+    if version is not None:
+        vers = await db.list_report_versions(task_id)
+        valid = {v["version"] for v in vers}
+        if not vers or version not in valid:
+            raise HTTPException(status_code=400, detail=f"版本 {version} 不存在")
 
-    await tm.submit_incremental(task_id, "confirm")
+    await tm.submit_incremental(task_id, "confirm", version=version)
     return {"ok": True}
 
 
@@ -131,3 +136,23 @@ async def cancel_task(task_id: str, request: Request) -> dict:
         # 竞态：校验后任务已转终态
         raise HTTPException(status_code=409, detail="任务已结束") from None
     return {"ok": True}
+
+
+@router.delete("/tasks/{task_id}")
+async def delete_task(task_id: str, request: Request) -> dict:
+    """软删除任务（可恢复）。任务列表 / 知识库删除统一走此端点。
+
+    - 运行中的任务先 force_stop 后台协程，再置 deleted=1，避免删后继续写。
+    - 不动 status / 报告 / chunks，数据全留；恢复 = 数据库改 deleted=0。
+    - 不存在 → 404；已删 → 幂等返回 ok。
+    """
+    db = _get_db(request)
+    tm = _get_tm(request)
+
+    t = await db.get_task(task_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="task not found")
+
+    await tm.force_stop(task_id)
+    await db.soft_delete_task(task_id)
+    return {"ok": True, "task_id": task_id, "deleted": True}

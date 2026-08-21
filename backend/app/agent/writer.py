@@ -15,7 +15,7 @@ from app.infra.config import get_settings
 from app.infra.db import Database
 from app.infra.embedding import EmbeddingClient, get_embedding
 from app.infra.llm import LLMClient, LLMError
-from app.models import KnowledgeHit, Report
+from app.models import KnowledgeHit, Report, now_iso
 
 # ===== 6 节模板（PRD §3.4：必须包含 + 最少引用数）=====
 SECTION_TEMPLATE: dict[int, dict] = {
@@ -83,6 +83,41 @@ def _format_context(hits: list, base_hits: list[KnowledgeHit] | None) -> str:
     return "\n".join(lines)
 
 
+def hits_is_entity_scoped(entity_norm: str, content: str, source_url: str) -> bool:
+    """判断单条素材是否与 entity 有关（离线规则，成本=O(len(strs))）。
+
+    entity_norm 已做 lower+去空格；content/source_url 忽略大小写/空格/破折号做同样归一。
+    三者任一命中 → 视为相关。
+    """
+    if not entity_norm:
+        return True
+
+    def _norm(s: str) -> str:
+        return s.lower().replace(" ", "").replace("-", "").replace("_", "")
+
+    return entity_norm in _norm(content) or entity_norm in _norm(source_url or "")
+
+
+def _score_coverage(citations: list[str], content: str, entity: str) -> int:
+    """r4: 节覆盖度分层评分。
+
+    cites=0 → 0（必定「数据不足」）
+    cites=1 且 content 长度短或不提及 entity → 40
+    cites=1 且有实体提及且长度 ≥ 200 → 80
+    cites≥2 且长度 ≥ 300 且实体提及 → 100
+    """
+    n = len(citations or [])
+    if n == 0:
+        return 0
+    content_len = len(content or "")
+    mention = entity.lower() in (content or "").lower()
+    if n >= 2 and content_len >= 300 and mention:
+        return 100
+    if n == 1 and content_len >= 200 and mention:
+        return 80
+    return 40
+
+
 async def write_report(
     task_id: str,
     coverage: dict,
@@ -91,12 +126,14 @@ async def write_report(
     llm: LLMClient | None = None,
     embedding: EmbeddingClient | None = None,
     incremental_sections: list[int] | None = None,
+    sink: object | None = None,
 ) -> Report:
     """生成 6 节报告。incremental_sections 指定重写节（默认全 6 节）。
 
     - db/llm/embedding 缺省惰性解析（运行时；测试/check 注入）
     - 逐节检索当前动态库 → LLM 生成 → 引用校验 → 组装
     - 无素材节标注「数据不足」
+    - 有 sink 时逐节 emit section 事件（前端 draft 拼装 UI）
     """
     db = db or await _db_dep()
     llm = llm or _llm_dep()
@@ -104,6 +141,7 @@ async def write_report(
 
     task = await db.get_task(task_id)
     entity = (task.entity or task.topic) if task else task_id
+    entity_norm = entity.lower().replace(" ", "")  # 相关性匹配用的归一化 entity
 
     # 已有报告：增量重写保留未重写节
     existing = await db.get_report(task_id)
@@ -120,19 +158,44 @@ async def write_report(
 
     new_coverage = dict(coverage)
 
+    # 增量重写专属：搜索结果可能与 entity 无关（用户关键词太泛）→
+    # 按 hits.content/source_url/title（如有）归一化后是否包含 entity 过滤
+    # 不相关 → 写「数据不足 素材与XX无关」，避免把美的/格力空调数据写进 TraeCode
+    def _hit_relevant(h) -> bool:
+        if hits_is_entity_scoped(entity_norm, getattr(h, "content", ""), getattr(h, "source_url", "")):
+            return True
+        return False
+
     for idx in target:
         template = SECTION_TEMPLATE[idx]
         query = f"{entity} {template['query_hint']}"
         hits = await rag.search_current(task_id, query, top_k=5, embedding=embedding, db=db)
+        # r3: 相关性过滤（增量或 feedback 场景生效）
+        if incremental_sections and hits:
+            filtered = [h for h in hits if _hit_relevant(h)]
+            if not filtered:
+                # 全不相关：当素材不足
+                base_rel = (
+                    [h for h in (base_hits or []) if _hit_relevant(h)] if base_hits else []
+                )
+                hits = base_rel
+            else:
+                hits = filtered
+                base_rel = [h for h in (base_hits or []) if _hit_relevant(h)] if base_hits else []
+                base_hits = base_rel  # 后续 format_context 要用
         context = _format_context(hits, base_hits)
 
         if not hits and not base_hits:
             sections[idx - 1] = {
+                "step": str(idx),
                 "title": template["title"],
                 "content": "数据不足：未检索到相关素材。",
                 "citations": [],
+                "insufficient": True,
             }
-            new_coverage[str(idx)] = max(new_coverage.get(str(idx), 0), 0)
+            new_coverage[str(idx)] = 0
+            if sink is not None and getattr(sink, "emit", None):
+                await sink.emit(task_id, {"type": "section", "section": sections[idx - 1]})
             continue
 
         section = await _gen_section(llm, template["title"], context, entity)
@@ -143,19 +206,27 @@ async def write_report(
             section = section.model_copy(
                 update={"citations": [u for u in section.citations if u not in set(invalid)]}
             )
-        sections[idx - 1] = {
+        section_obj = {
+            "step": str(idx),
             "title": template["title"],
             "content": section.content,
             "citations": section.citations,
+            "insufficient": not section.citations,
         }
-        # 覆盖度：有有效引用即记满分（v1 启发式）
-        new_coverage[str(idx)] = 100 if section.citations else max(new_coverage.get(str(idx), 0), 0)
+        sections[idx - 1] = section_obj
+        if sink is not None and getattr(sink, "emit", None):
+            await sink.emit(task_id, {"type": "section", "section": section_obj})
+        # r4: 覆盖度分层（cites=0 必须 0%；按引用数+内容长度 40/80/100）
+        new_coverage[str(idx)] = _score_coverage(
+            section_obj["citations"], section_obj["content"], entity
+        )
 
     report = Report(
         task_id=task_id,
         sections=sections,
         coverage=new_coverage,
         status="draft",
+        researched_at=now_iso(),  # 研究完成这一刻的时间戳：知识库卡片"研究于"显示来源
     )
     await db.upsert_report(report)
     return await db.get_report(task_id)  # 取回含 version/id

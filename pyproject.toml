@@ -18,7 +18,10 @@ dependencies = [
     "aiosqlite>=0.20",         # 异步 SQLite
     "httpx>=0.27",             # 抓取 / LLM 调用
     "beautifulsoup4>=4.12",
-    "duckduckgo-search>=6.0",  # 搜索（免费）
+    # 搜索：官方已改名 ddgs（v9+，pip install ddgs）；
+    # 保留旧 duckduckgo-search 做过渡；任一包 + Bing 直连兜底都能工作。
+    # 本地 macOS duckduckgo-search v8 连 Bing 可能因 TLS 握手失败 → 代码已 Bing 兜底。
+    "duckduckgo-search>=6.0",
     "loguru>=0.7",
     "openai>=1.40",            # LLM/embedding 兼容客户端（OpenAI 协议）
 ]

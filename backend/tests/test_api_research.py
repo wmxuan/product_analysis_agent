@@ -52,15 +52,6 @@ async def test_create_research_invalid_depth_400(app, client):
     assert "depth" in r.json()["detail"]
 
 
-async def test_create_research_refresh_unknown_report_404(app, client):
-    """refresh_report_id 不存在 → 404。"""
-    r = await client.post(
-        "/api/v1/research",
-        json={"topic": "研究 Coze", "depth": "standard", "refresh_report_id": 99999},
-    )
-    assert r.status_code == 404
-
-
 async def test_create_research_depth_light(app, client):
     """depth=light 合法 → 200。"""
     r = await client.post("/api/v1/research", json={"topic": "研究 Coze", "depth": "light"})

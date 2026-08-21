@@ -10,8 +10,8 @@ def test_defaults_no_env():
     s = Settings(_env_file=None)
     assert s.DEEPSEEK_API_KEY == ""
     assert s.LLM_BASE_URL == "https://api.deepseek.com/v1"
-    assert s.MODEL_FLASH == "deepseek-chat"
-    assert s.MODEL_PRO == "deepseek-reasoner"
+    assert s.MODEL_FLASH == "deepseek-V4-Flash"
+    assert s.MODEL_PRO == "deepseek-V4-Pro"
     assert s.EMBEDDING_MODEL == "BAAI/bge-m3"
     assert s.EMBEDDING_DIM == 1024
     assert s.SEARCH_PROVIDER == "duckduckgo"

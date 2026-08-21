@@ -6,7 +6,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# repo 根：backend/app/infra/config.py 向上 4 层
+# <repo>/                   (4 parents up)
+#   backend/                 (3)
+#     app/                   (2)
+#       infra/               (1)
+#         config.py          (0)
+_REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 
 
 class Settings(BaseSettings):
@@ -15,8 +26,8 @@ class Settings(BaseSettings):
     # ===== 模型（DeepSeek，必填，空则进入 mock 模式）=====
     DEEPSEEK_API_KEY: str = ""
     LLM_BASE_URL: str = "https://api.deepseek.com/v1"
-    MODEL_FLASH: str = "deepseek-chat"  # 轻量（意图/判断）
-    MODEL_PRO: str = "deepseek-reasoner"  # 强（写作/复杂推理）
+    MODEL_FLASH: str = "deepseek-V4-Flash"  # 轻量（意图/关键词规划）
+    MODEL_PRO: str = "deepseek-V4-Pro"  # 强（覆盖度判断/写作/复杂推理）
 
     # ===== Embedding（OpenAI 兼容接口，如硅基流动）=====
     EMBEDDING_API_KEY: str = ""
@@ -35,16 +46,19 @@ class Settings(BaseSettings):
     MAX_LLM_RETRIES: int = 3
     MAX_EMBEDDING_RETRIES: int = 3  # embedding 单列重试（与 LLM 解耦）
     MAX_FETCH_RETRIES: int = 3
-    FETCH_TIMEOUT: float = 10.0
+    FETCH_TIMEOUT: float = 15.0
+    SEARCH_MAX_FETCH: int = 5  # 每次搜索最多抓取的新 URL 数（v1 从 3 调至 5）
 
     # ===== 成本记账（元/百万 token，用于估算，DeepSeek 价）=====
     PRICE_INPUT_PER_M: float = 1.5
     PRICE_OUTPUT_PER_M: float = 4.5
 
     # ===== 系统 =====
-    DB_PATH: str = "data/agent.db"
+    # 注意：默认值走 repo 根绝对路径，避免 uvicorn cwd=backend 时把库建到 backend/data。
+    # .env 仍可显式覆盖 DB_PATH/LOG_DIR（支持相对路径，按 repo 根解析）。
+    DB_PATH: str = str(_REPO_ROOT / "data" / "agent.db")
     LOG_LEVEL: str = "INFO"
-    LOG_DIR: str = "data/logs"
+    LOG_DIR: str = str(_REPO_ROOT / "data" / "logs")
     MOCK_MODE: bool = False  # true = 所有外部调用走 mock
     SSE_HEARTBEAT: int = 15  # 秒
 
@@ -71,6 +85,21 @@ class Settings(BaseSettings):
         return self.MOCK_MODE or not self.EMBEDDING_API_KEY
 
 
+def _resolve_path(rel_or_abs: str) -> str:
+    """DB_PATH / LOG_DIR 路径解析：相对路径按 repo 根拼接；绝对路径保留。
+
+    创建父目录（best-effort），保证 logs 目录存在，避免首次启动日志初始化失败。
+    """
+    p = Path(rel_or_abs).expanduser()
+    if not p.is_absolute():
+        p = (_REPO_ROOT / p).resolve()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    return str(p)
+
+
 # ===== 单例（全局只初始化一次）=====
 _cache: dict[str, Settings] = {}
 
@@ -85,6 +114,9 @@ def _read_settings_overrides(db_path: str) -> dict[str, str]:
 
     用 stdlib sqlite3（WAL 允许并发读）。首次运行表未建 / db 不存在 → {}。
     settings 表是 Key 持久化的权威来源（data 卷，容器重建不丢）。
+
+    注意：传入 db_path 必须已经由 _resolve_path 处理成绝对路径，且其父目录已 mkdir，
+    否则 sqlite3.connect 在 cwd 变化时可能建到不同位置。
     """
     try:
         import sqlite3
@@ -120,12 +152,18 @@ def _apply_overrides(s: Settings, overrides: dict[str, str]) -> Settings:
 
 
 def get_settings() -> Settings:
-    """返回单例 Settings（先读 .env，再叠加 settings 表覆盖）。
+    """返回单例 Settings（先读 .env，路径归一化，再叠加 settings 表覆盖）。
 
-    settings 表覆盖 mode/keys（Docker data 卷持久化）；测试用 reset_settings_cache()。
+    归一化保证：
+      * DB_PATH / LOG_DIR 始终按 repo 根解析 → 不会因 uvicorn 的 cwd 不同建到 backend/data 分裂库；
+      * 父目录预先 mkdir，避免首次启动写库/日志失败。
+    测试用 reset_settings_cache() 清缓存后再调用本函数。
     """
     if "settings" not in _cache:
         s = Settings()
+        # .env 允许显式写相对路径，这里统一解析到 repo 根
+        s.DB_PATH = _resolve_path(s.DB_PATH)
+        s.LOG_DIR = _resolve_path(s.LOG_DIR)
         overrides = _read_settings_overrides(s.DB_PATH)
         if overrides:
             s = _apply_overrides(s, overrides)

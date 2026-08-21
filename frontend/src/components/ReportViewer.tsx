@@ -83,10 +83,19 @@ function SectionBlock({ section, isNew }: { section: ReportSection; isNew?: bool
       </div>
       <div className="sec-body">{section.content || "（暂无正文）"}</div>
       {cites.length > 0 ? (
-        <div className="cites">
+        // Perplexity 式引用气泡：[1] [2] [3]，hover 显示 host，点击跳转
+        <div className="cites cites-bubbles">
           {cites.map((c, i) => (
-            <a key={i} className="cite" href={c} target="_blank" rel="noreferrer noopener">
-              🔗 {hostOf(c)}
+            <a
+              key={i}
+              className="cite-bubble"
+              href={c}
+              target="_blank"
+              rel="noreferrer noopener"
+              title={c}
+            >
+              {i + 1}
+              <span className="cite-host">{hostOf(c)}</span>
             </a>
           ))}
         </div>
