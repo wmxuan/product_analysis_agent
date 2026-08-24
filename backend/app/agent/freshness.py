@@ -29,10 +29,14 @@ _VOLATILE_DIMS: list[str] = ["定价", "最新功能", "最新动态"]
 
 
 class FreshnessDecision(BaseModel):
-    """新鲜度判断结果。verify_keywords 仅 verify 策略非空。"""
+    """新鲜度判断结果。
+    - reuse_keywords：REUSE 时非空，旧报告逐段验证清单
+    - verify_keywords：VERIFY 时非空，易变维度核查清单
+    """
 
     strategy: Literal["reuse", "verify", "refresh"]
     hits: list[KnowledgeHit] = []
+    reuse_keywords: list[str] = []
     verify_keywords: list[str] = []
     reason: str = ""
 
@@ -75,6 +79,12 @@ async def evaluate(
     if report is None:
         return FreshnessDecision(strategy="refresh", hits=hits, reason="历史报告已删除，全面刷新")
 
+    # 报告已标 stale → 强制 refresh（人工/系统标记的过期结论，不再进入 reuse/verify）
+    if (report.freshness_status or "").lower() == "stale":
+        return FreshnessDecision(
+            strategy="refresh", hits=hits, reason="历史报告已标 stale，全面刷新"
+        )
+
     age = _age_days(report.researched_at)
     volatility = (report.volatility or "unknown").lower()
 
@@ -92,9 +102,11 @@ async def evaluate(
         "low",
         "unknown",
     ):
+        reuse_kw = _build_reuse_keywords(report.sections)
         return FreshnessDecision(
             strategy="reuse",
             hits=hits,
+            reuse_keywords=reuse_kw,
             reason=f"报告 {age or 0:.0f} 天内且波动性低（{volatility}）",
         )
 
@@ -112,6 +124,74 @@ async def evaluate(
     return FreshnessDecision(
         strategy="refresh", hits=hits, reason=f"明显过期（{age or 0:.0f} 天），全面刷新"
     )
+
+
+def _build_reuse_keywords(sections: list) -> list[str]:
+    """基于旧报告 sections 生成逐段验证关键词清单（REUSE 策略用）。
+
+    对每份节：
+    - 有 title → 生成「{title} 最新验证」
+    - content 中如含数字（价格/用户数/比例等）→ 额外生成「{title} 关键数字核实」
+    - 末尾统一追加「最新版本 / 最新定价 / 最新动态」三条基础核查
+    返回去重、≤10 条（planner build_plan gap 上限约 6，超的会被 LLM 压缩）
+    """
+    kws: list[str] = []
+    import re
+
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        title = sec.get("title") or ""
+        if not title:
+            continue
+        kws.append(f"{title} 最新验证")
+        content = sec.get("content") or ""
+        if re.search(r"\d+\.?\d*", str(content)):
+            kws.append(f"{title} 关键数字核实")
+    # 基础核查（易变维度）
+    for item in _VOLATILE_DIMS:
+        if item not in kws:
+            kws.append(item)
+    # 去重（保留顺序）
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for k in kws:
+        if k not in seen:
+            seen.add(k)
+            deduped.append(k)
+    return deduped[:10]
+
+
+async def filter_fresh_hits(
+    hits: list[KnowledgeHit],
+    db: Database,
+    max_age_days: int = 60,
+) -> list[KnowledgeHit]:
+    """过滤过时的非报告 chunk——超期或所属报告标 stale 的不喂 writer。
+
+    报告块（is_report=True）保留：其时效由 freshness strategy 决策（reuse/verify/refresh），
+    不在此重复过滤。非报告 chunk 无独立时间字段（chunks 表无 created_at），用所属任务
+    report.researched_at 算年龄、freshness_status 判 stale；查不到 report（researched_at
+    为 None）保守保留（视为很新，不误剔）。
+
+    max_age_days 默认 60（对齐 feature 维度有效期；知识块是素材，过期则可能误导写作）。
+    """
+    out: list[KnowledgeHit] = []
+    for h in hits:
+        if h.is_report:
+            out.append(h)
+            continue
+        report = await db.get_report(h.task_id)
+        if report is None:
+            out.append(h)  # 查不到所属报告，保守保留
+            continue
+        if (report.freshness_status or "").lower() == "stale":
+            continue  # 所属报告已标 stale，chunk 视为同 stale → 剔除
+        age = _age_days(report.researched_at)
+        if age is not None and age > max_age_days:
+            continue  # 超期 → 剔除
+        out.append(h)
+    return out
 
 
 class _StaleAssessment(BaseModel):

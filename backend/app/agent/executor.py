@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.agent import intent, memory, planner, rag, tools, writer
 from app.agent.freshness import evaluate as evaluate_freshness
+from app.agent.freshness import filter_fresh_hits
 from app.agent.task import MAX_ROUNDS, TaskManager, TaskStateError, TaskStatus
 from app.agent.writer import SECTION_TEMPLATE
 from app.infra.config import get_settings
@@ -96,70 +97,86 @@ async def run_task(
         await sink.emit(task_id, {"type": "status", "state": "KNOWLEDGE"})
         khits = await rag.search_knowledge(entity, 5, embedding, db, exclude_task=task_id)
 
-        # ===== FRESHNESS =====
-        await tm.transition(task_id, TaskStatus.FRESHNESS)
-        fd = await evaluate_freshness(khits, db, llm)
+        # 是否有可用历史报告块：有才进 FRESHNESS 评估新鲜度；无则跳过，直接 PLANNED
+        # （状态机 KNOWLEDGE→PLANNED 已合法；避免无召回时仍展示 FRESHNESS 状态造成 UX 矛盾）
+        report_hits = [h for h in khits if h.is_report]
 
-        # 组装 knowledge_hits 事件（与 GET /tasks/{id}.knowledge_hits 响应结构一致）：
-        # 进度流里会显示出"历史知识命中 N 条"，并能展开查看具体命中条目（title/version/策略/新鲜度）
-        knowledge_hit_items: list[dict] = []
-        for h in fd.hits:
-            src_task = await db.get_task(h.task_id)
-            src_report = await db.get_report(h.task_id)
-            knowledge_hit_items.append(
-                {
-                    "task_id": h.task_id,
-                    "title": (src_task.entity or src_task.topic) if src_task else None,
-                    "version": src_report.version if src_report else None,
-                    "strategy": fd.strategy,
-                    "freshness_status": (
-                        src_report.freshness_status if src_report else "unknown"
-                    ),
-                }
+        if not report_hits:
+            # 无可用报告块（完全无召回 / 仅命中零碎 chunk）→ 跳过 FRESHNESS
+            strategy = "refresh"
+            reason = (
+                "无历史报告可用，全面搜索"
+                if not khits
+                else "仅命中片段无整体报告，全面搜索"
             )
-        await sink.emit(
-            task_id,
-            {
-                "type": "knowledge_hits",
-                "hits": knowledge_hit_items,
-                "total": len(knowledge_hit_items),
-            },
-        )
-
-        await sink.emit(
-            task_id, {"type": "freshness", "strategy": fd.strategy, "reason": fd.reason}
-        )
-
-        if fd.strategy == "reuse":
-            # 直接复用历史报告 → WRITING（标记）→ REVIEW
-            await _reuse_report(task_id, fd.hits, db)
-            await tm.transition(task_id, TaskStatus.WRITING)
-            await tm.transition(task_id, TaskStatus.REVIEW)
-            report = await db.get_report(task_id)
+            knowledge_hit_items = await _build_knowledge_hit_items(khits, strategy, db)
             await sink.emit(
                 task_id,
                 {
-                    "type": "report_ready",
-                    "strategy": "reuse",
-                    "version": report.version if report else 0,
+                    "type": "knowledge_hits",
+                    "hits": knowledge_hit_items,
+                    "total": len(knowledge_hit_items),
                 },
             )
-            if auto_confirm:
-                await confirm_task(task_id, sink, db=db, embedding=embedding)
-            return
+            await sink.emit(
+                task_id, {"type": "freshness", "strategy": strategy, "reason": reason}
+            )
+            # KNOWLEDGE → PLANNED（绕过 FRESHNESS）
+            await tm.transition(task_id, TaskStatus.PLANNED)
+            gaps = None
+            # 召回的零碎 chunk 作素材参考喂 writer（不跳过搜索，仅作 RAG 补充）；
+            # 先过滤过时 chunk（超期或所属报告标 stale 的不喂），避免误导写作
+            base_hits = await filter_fresh_hits(khits, db)
+        else:
+            # 有历史报告块 → KNOWLEDGE → FRESHNESS，评估 reuse/verify/refresh
+            await tm.transition(task_id, TaskStatus.FRESHNESS)
+            fd = await evaluate_freshness(khits, db, llm)
+            knowledge_hit_items = await _build_knowledge_hit_items(
+                fd.hits, fd.strategy, db
+            )
+            await sink.emit(
+                task_id,
+                {
+                    "type": "knowledge_hits",
+                    "hits": knowledge_hit_items,
+                    "total": len(knowledge_hit_items),
+                },
+            )
+            await sink.emit(
+                task_id,
+                {"type": "freshness", "strategy": fd.strategy, "reason": fd.reason},
+            )
+            strategy = fd.strategy
 
-        # ===== VERIFY / REFRESH → PLANNED → SEARCHING ⇄ JUDGING → WRITING =====
-        await tm.transition(task_id, TaskStatus.PLANNED)
-        gaps = fd.verify_keywords if fd.strategy == "verify" else None
+            # 三策略（reuse / verify / refresh）统一 FRESHNESS → PLANNED → SEARCHING
+            # （按业务原则：新研究永远产出新报告，知识库只影响搜索预算与方向，绝不跳过搜索）
+            await tm.transition(task_id, TaskStatus.PLANNED)
+            # gaps：REUSE 走 reuse_keywords（旧报告逐段验证清单）；VERIFY 走 verify_keywords（易变维度核查）
+            gaps: list[str] | None = None
+            if strategy == "reuse":
+                gaps = fd.reuse_keywords
+            elif strategy == "verify":
+                gaps = fd.verify_keywords
+            # 历史命中（报告块 + chunk）作素材参考喂 writer：
+            # 先过滤过时非报告 chunk，再 writer 内 _hit_relevant 按节相关性过滤，双层防污染
+            base_hits = await filter_fresh_hits(fd.hits, db)
+
+        # ===== PLANNED → SEARCHING ⇄ JUDGING → WRITING =====
+        # 无召回 / 仅片段 / verify / refresh 在此汇合（均处于 PLANNED 状态）
         plan = await planner.build_plan(
             entity, ir.intent.category, ir.intent.depth, gaps=gaps, llm=llm
         )
         await sink.emit(
-            task_id, {"type": "plan", "keywords": plan.keywords, "strategy": fd.strategy}
+            task_id, {"type": "plan", "keywords": plan.keywords, "strategy": strategy}
         )
 
         coverage: dict = {}
-        budget = t.search_budget or s.MAX_SEARCH_BUDGET
+        base_budget = t.search_budget or s.MAX_SEARCH_BUDGET
+        # 策略预算系数：REUSE 减半（验证清单，少搜） / VERIFY 中量 / REFRESH 全量
+        # 三策略都走搜索；预算区别是知识库"省多少/准多少"的核心
+        _budget_coef = {"reuse": 0.5, "verify": 0.75, "refresh": 1.0}
+        coef = _budget_coef.get(strategy, 1.0)
+        budget: int = max(2, int(base_budget * coef))
         max_steps = t.max_steps or s.MAX_STEPS
         searches_done = 0
         steps = 0
@@ -213,7 +230,7 @@ async def run_task(
             return
         await tm.transition(task_id, TaskStatus.WRITING)
         await sink.emit(task_id, {"type": "status", "state": "WRITING"})
-        base = fd.hits if fd.strategy == "verify" else None
+        base = base_hits
         report = await writer.write_report(
             task_id,
             coverage,
@@ -229,7 +246,7 @@ async def run_task(
             task_id,
             {
                 "type": "report_ready",
-                "strategy": fd.strategy,
+                "strategy": strategy,
                 "version": report.version,
                 "coverage": report.coverage,
             },
@@ -380,6 +397,32 @@ async def _judge(
     total = await db.count_chunks(task_id)
     sufficient = total >= 4 and len(gaps) <= 2
     return coverage, gaps, sufficient
+
+
+async def _build_knowledge_hit_items(
+    hits: list, strategy: str, db: Database
+) -> list[dict]:
+    """组装 knowledge_hits 事件条目（与 GET /tasks/{id}.knowledge_hits 响应结构一致）。
+
+    每条 hit 回查所属 task/report，取 title/version/freshness_status；
+    strategy 是全局新鲜度决策（reuse/verify/refresh），所有条目共享。
+    """
+    items: list[dict] = []
+    for h in hits:
+        src_task = await db.get_task(h.task_id)
+        src_report = await db.get_report(h.task_id)
+        items.append(
+            {
+                "task_id": h.task_id,
+                "title": (src_task.entity or src_task.topic) if src_task else None,
+                "version": src_report.version if src_report else None,
+                "strategy": strategy,
+                "freshness_status": (
+                    src_report.freshness_status if src_report else "unknown"
+                ),
+            }
+        )
+    return items
 
 
 async def _reuse_report(task_id: str, hits: list, db: Database) -> None:

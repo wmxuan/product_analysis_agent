@@ -54,8 +54,9 @@ SECTION_TEMPLATE: dict[int, dict] = {
 _SYSTEM = (
     "你是竞品研究分析师。基于给定检索素材撰写报告某一节。\n"
     "规则：\n"
-    "- 只基于素材内容作答，无依据不写（不得编造）\n"
-    "- citations 必须是素材中出现过的 URL\n"
+    "- 只基于「当前检索素材」内容作答，无依据不写（不得编造）\n"
+    "- citations 必须是「当前检索素材」中出现过的 URL（不得引用历史知识参考的 URL）\n"
+    "- 「历史知识参考」仅为待验证线索，不得直接作为事实或引用来源——所有关键断言必须被「当前检索素材」支撑\n"
     "- 2-4 段，结论带引用\n"
     "- 数据不足时 content 简短说明并留空 citations\n"
     "只输出 JSON。"
@@ -77,7 +78,9 @@ def _format_context(hits: list, base_hits: list[KnowledgeHit] | None) -> str:
         content = getattr(h, "content", "") or ""
         lines.append(f"[{url}] {content[:500]}")
     if base_hits:
-        lines.append("\n# 历史报告基线（可参考）")
+        lines.append(
+            "\n# 历史知识参考（仅作待验证线索，不得直接引用为事实；所有关键断言须被当前检索素材支撑）"
+        )
         for h in base_hits:
             lines.append(f"[{h.source_url}] {h.content[:500]}")
     return "\n".join(lines)

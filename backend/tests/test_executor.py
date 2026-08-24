@@ -84,13 +84,17 @@ async def test_run_task_need_input_awaits(mock_settings, db, mock_emb, mock_sear
 
 # ===== reuse 分支 =====
 async def test_run_task_reuse_path(mock_settings, db, mock_emb, mock_search, fake_llm):
-    """预置历史 confirmed 报告 → 新任务命中 → reuse，直接到 REVIEW。"""
+    """预置历史 confirmed 报告 → 新任务命中 → reuse 策略：
+    - 不跳过搜索（必须经历 SEARCHING/JUDGING）
+    - 策略=reuse，budget 减半
+    - 最终到 REVIEW，报告由新证据写入（非直接拷贝旧 sections）
+    """
     tm = TaskManager(db)
     other = await tm.create("旧 Coze", "Coze", "AI", "standard", budget=5, max_steps=5)
     rep = Report(
         task_id=other.id,
         sections=[
-            {"title": "定位", "content": "Coze 是 AI 平台", "citations": ["https://coze.cn"]}
+            {"title": "定位", "content": "Coze 是 AI 平台，旧结论", "citations": ["https://old.example"]}
         ],
         coverage={"1": 100},
         status="confirmed",
@@ -108,12 +112,31 @@ async def test_run_task_reuse_path(mock_settings, db, mock_emb, mock_search, fak
 
     final = await tm.get(tid)
     assert final.status == "REVIEW"
-    assert any(e.get("strategy") == "reuse" for e in sink.events)
+    # ① freshness 决策为 reuse
+    fr = [e for e in sink.events if e.get("type") == "freshness" and e.get("strategy") == "reuse"]
+    assert fr, "应有 freshness reuse 事件"
+    # ② 必须经历 SEARCHING（绝不跳过搜索）
+    status_types = [e.get("type") for e in sink.events if e.get("type") in ("status", "judge")]
+    searching_events = [e for e in sink.events if e.get("type") == "judge" or (e.get("type") == "status" and e.get("state") == "SEARCHING")]
+    assert searching_events, "reuse 策略仍须走搜索，不得跳过"
+    # ③ plan 事件带 strategy=reuse
+    plan_ev = [e for e in sink.events if e.get("type") == "plan"]
+    assert plan_ev and plan_ev[0].get("strategy") == "reuse"
+    # ④ 报告非直接拷贝旧 sections（旧 sections 的 citations 是 https://old.example，新报告 writer 会生成新内容）
     report = await db.get_report(tid)
-    assert report is not None  # 复用拷贝生成
-    # reuse 来源 task_id 补记到 notes
+    assert report is not None
+    old_cites = {"https://old.example"}
+    new_cites = {
+        c
+        for sec in report.sections
+        if isinstance(sec, dict)
+        for c in (sec.get("citations") or [])
+    }
+    # 新报告的引用应该来自新搜索（不包含旧报告的 old.example）
+    assert not (old_cites & new_cites), "reuse 产出应为新报告，不得直接拷贝旧报告 sections"
+    # ⑤ 不再写 reuse_source note（旧语义已废）
     notes = await db.get_notes(tid)
-    assert any("reuse_source" in n.content and other.id in n.content for n in notes)
+    assert not any("reuse_source" in n.content for n in notes)
 
 
 # ===== auto_confirm 全生命周期 =====

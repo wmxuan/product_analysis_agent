@@ -46,9 +46,20 @@ async def test_only_chunk_hits_refresh(db):
 
 
 async def test_report_fresh_reuse(db):
-    """报告块命中 + 年龄 0 + 波动低 → reuse。"""
+    """报告块命中 + 年龄 0 + 波动低 → reuse + 生成 reuse_keywords。"""
     other = await db.create_task("旧 Coze", "Coze", "AI", "standard")
-    await _make_report(db, other.id, _iso(0), volatility="low")
+    rep = Report(
+        task_id=other.id,
+        sections=[
+            {"title": "定位", "content": "Coze 是 AI 平台，版本 2.0", "citations": []},
+            {"title": "定价", "content": "99 元/月", "citations": []},
+        ],
+        coverage={},
+        status="confirmed",
+        researched_at=_iso(0),
+        volatility="low",
+    )
+    await db.upsert_report(rep)
     hit = KnowledgeHit(
         task_id=other.id,
         content="Coze 报告",
@@ -58,6 +69,52 @@ async def test_report_fresh_reuse(db):
     )
     d = await evaluate([hit], db, None)
     assert d.strategy == "reuse"
+    # reuse_keywords：每节 title 最新验证 + 关键数字核实（内容里含数字） + 易变维度
+    titles = {s["title"] for s in rep.sections}
+    for t in titles:
+        assert f"{t} 最新验证" in d.reuse_keywords
+    # 定价节有数字 99 → 应有「定价 关键数字核实」；定位节有 2.0 →「定位 关键数字核实」
+    assert "定价 关键数字核实" in d.reuse_keywords
+    assert "定位 关键数字核实" in d.reuse_keywords
+    # 易变维度基础核查
+    for dim in ("定价", "最新功能", "最新动态"):
+        assert dim in d.reuse_keywords
+
+
+async def test_report_marked_stale_refresh(db):
+    """报告 freshness_status=stale → 直接 refresh，不走 reuse/verify。"""
+    other = await db.create_task("旧 Coze", "Coze", "AI", "standard")
+    await _make_report(db, other.id, _iso(0), volatility="low")
+    await db.update_freshness(other.id, "stale")
+    hit = KnowledgeHit(
+        task_id=other.id,
+        content="Coze 报告",
+        source_url=f"report://{other.id}",
+        score=0.9,
+        is_report=True,
+    )
+    d = await evaluate([hit], db, None)
+    assert d.strategy == "refresh"
+    assert "已标 stale" in d.reason
+
+
+async def test_build_reuse_keywords_mixed_sections():
+    """_build_reuse_keywords：只处理 dict sec，去重，≤10 条。"""
+    from app.agent.freshness import _build_reuse_keywords
+
+    sections = [
+        {"title": "定位", "content": "Coze 是 AI 平台"},
+        {"title": "定价", "content": "99 元/月"},
+        "invalid_string",  # 非 dict 忽略
+        {"title": "定位", "content": "重复节标题"},
+        None,
+    ]
+    kws = _build_reuse_keywords(sections)
+    # 非 dict 跳过；重复标题也会生成多条 keyword，但最终 dedup 保留首个
+    assert "invalid_string" not in kws
+    # 基础核查存在
+    assert "定价" in kws
+    assert len(kws) <= 10
 
 
 async def test_report_medium_age_verify(db):
@@ -120,3 +177,41 @@ async def test_llm_failure_does_not_crash(db, fake_llm):
     fake_llm.set_raise(LLMError("boom", "api"))
     d = await evaluate([hit], db, fake_llm)
     assert d.strategy in ("verify", "refresh")
+
+
+async def test_filter_fresh_hits_drops_stale_and_aged_chunks(db):
+    """非报告 chunk：超期或所属报告标 stale 的剔除；报告块和新鲜 chunk 保留。"""
+    from app.agent.freshness import filter_fresh_hits
+
+    t_stale = await db.create_task("A", "A", None, "standard")  # 时间新但标 stale
+    t_aged = await db.create_task("B", "B", None, "standard")  # 超 60 天
+    t_fresh = await db.create_task("C", "C", None, "standard")  # 新鲜
+    t_ghost = await db.create_task("D", "D", None, "standard")  # 不插 report
+
+    await _make_report(db, t_stale.id, _iso(10))
+    await db.update_freshness(t_stale.id, "stale")
+    await _make_report(db, t_aged.id, _iso(100))
+    await _make_report(db, t_fresh.id, _iso(10))
+
+    hits = [
+        KnowledgeHit(task_id=t_stale.id, content="stale chunk", source_url="https://a", score=0.5),
+        KnowledgeHit(task_id=t_aged.id, content="aged chunk", source_url="https://b", score=0.5),
+        KnowledgeHit(task_id=t_fresh.id, content="fresh chunk", source_url="https://c", score=0.5),
+        KnowledgeHit(task_id=t_ghost.id, content="ghost chunk", source_url="https://d", score=0.5),
+        KnowledgeHit(
+            task_id=t_fresh.id,
+            content="report block",
+            source_url=f"report://{t_fresh.id}",
+            score=0.9,
+            is_report=True,
+        ),
+    ]
+
+    out = await filter_fresh_hits(hits, db)
+    out_contents = {h.content for h in out}
+    assert "stale chunk" not in out_contents  # 所属报告标 stale → 剔除
+    assert "aged chunk" not in out_contents  # 100 天 > 60 → 剔除
+    assert "fresh chunk" in out_contents  # 10 天 + 非 stale → 保留
+    assert "ghost chunk" in out_contents  # 查不到 report → 保守保留
+    assert "report block" in out_contents  # 报告块不过滤
+    assert len(out) == 3

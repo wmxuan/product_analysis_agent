@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     # ===== 模型（DeepSeek，必填，空则进入 mock 模式）=====
     DEEPSEEK_API_KEY: str = ""
     LLM_BASE_URL: str = "https://api.deepseek.com/v1"
-    MODEL_FLASH: str = "deepseek-V4-Flash"  # 轻量（意图/关键词规划）
-    MODEL_PRO: str = "deepseek-V4-Pro"  # 强（覆盖度判断/写作/复杂推理）
+    MODEL_FLASH: str = "deepseek-v4-flash"  # 轻量（意图/关键词规划）
+    MODEL_PRO: str = "deepseek-v4-pro"  # 强（覆盖度判断/写作/复杂推理）
 
     # ===== Embedding（OpenAI 兼容接口，如硅基流动）=====
     EMBEDDING_API_KEY: str = ""

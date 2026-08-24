@@ -40,8 +40,8 @@ class IntentResult(BaseModel):
     missing_fields: list[str] = []
 
 
-_DEPTH_LIGHT = re.compile(r"快速|大概|简单|概览|粗略|了解一下")
-_DEPTH_DEEP = re.compile(r"深度|尽调|详细|深入|深挖")
+_DEPTH_LIGHT = re.compile(r"快速|大概|简单|概览|粗略|了解一下|介绍")
+_DEPTH_DEEP = re.compile(r"深度|尽调|详细|深入|深挖|分析")
 
 _SYSTEM = (
     "你是竞品研究意图解析器。从用户输入提取：\n"
